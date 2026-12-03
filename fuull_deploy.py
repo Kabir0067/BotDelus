@@ -23,6 +23,8 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -292,27 +294,162 @@ class RemoteClient:
             self.client.connect(**kwargs)
             transport = self.client.get_transport()
             if transport is not None:
-                transport.set_keepalive(15)
+                transport.set_keepalive(10)
         except Exception as exc:
             fail(f"SSH connection to {self.user}@{self.host}:{self.port} failed: {exc}")
 
-    def close(self) -> None:
-        self.client.close()
+    def ensure_connected(self) -> None:
+        transport = self.client.get_transport()
+        if transport is not None and transport.is_active():
+            return
+        try:
+            self.client.close()
+        except Exception:
+            pass
+        self.client = self.paramiko.SSHClient()
+        self.client.set_missing_host_key_policy(self.paramiko.AutoAddPolicy())
+        self.connect()
 
-    def run(self, cmd: str, *, check: bool = True, stream: bool = False, stdin_text: str | None = None) -> tuple[int, str, str]:
-        stdin, stdout, stderr = self.client.exec_command(f"bash -lc {shlex.quote(cmd)}", get_pty=False)
+    def close(self) -> None:
+        try:
+            self.client.close()
+        except Exception:
+            pass
+
+    def run_resilient(self, cmd: str, *, use_sudo: bool = False, stream: bool = True, check: bool = True) -> tuple[int, str]:
+        """Run long-lived commands (Docker build, git fetch) detached on server and tail logs across SSH drops."""
+        tag = f"botdelus_{int(time.time())}_{os.getpid()}"
+        script_path = f"/tmp/{tag}.sh"
+        log_path = f"/tmp/{tag}.log"
+        rc_path = f"/tmp/{tag}.rc"
+        pid_path = f"/tmp/{tag}.pid"
+        wrapper = (
+            "#!/usr/bin/env bash\n"
+            "set +e\n"
+            f"(\n{cmd}\n) > {shlex.quote(log_path)} 2>&1\n"
+            "rc=$?\n"
+            f"echo \"$rc\" > {shlex.quote(rc_path)}\n"
+        )
+        self.put_text(script_path, wrapper, mode=0o700)
+        launch = (
+            f"rm -f {shlex.quote(log_path)} {shlex.quote(rc_path)} {shlex.quote(pid_path)} && "
+            f"nohup bash {shlex.quote(script_path)} >/dev/null 2>&1 </dev/null & "
+            f"echo $! > {shlex.quote(pid_path)}"
+        )
+        if use_sudo:
+            self.sudo(launch, check=True, stream=False)
+        else:
+            self.run(launch, check=True, stream=False)
+
+        offset = 0
+        collected: list[str] = []
+        final_rc: int | None = None
+        while True:
+            time.sleep(3)
+            try:
+                self.ensure_connected()
+                sftp = self.client.open_sftp()
+                try:
+                    try:
+                        st = sftp.stat(log_path)
+                        size = st.st_size or 0
+                        if size > offset:
+                            with sftp.open(log_path, "rb") as fp:
+                                fp.seek(offset)
+                                chunk = fp.read(size - offset)
+                            offset = size
+                            text = chunk.decode("utf-8", errors="replace")
+                            collected.append(text)
+                            if stream:
+                                for ln in text.splitlines():
+                                    if ln.strip():
+                                        sys.stdout.write("    " + ln + "\n")
+                                sys.stdout.flush()
+                    except FileNotFoundError:
+                        pass
+                    try:
+                        with sftp.open(rc_path, "r") as fp:
+                            raw_rc = fp.read()
+                            rc_str = (raw_rc.decode("utf-8", errors="replace") if isinstance(raw_rc, bytes) else str(raw_rc)).strip()
+                            if rc_str.lstrip("-").isdigit():
+                                final_rc = int(rc_str)
+                                try:
+                                    st2 = sftp.stat(log_path)
+                                    if (st2.st_size or 0) > offset:
+                                        with sftp.open(log_path, "rb") as fp2:
+                                            fp2.seek(offset)
+                                            tail = fp2.read((st2.st_size or 0) - offset).decode("utf-8", errors="replace")
+                                        collected.append(tail)
+                                        if stream:
+                                            for ln in tail.splitlines():
+                                                if ln.strip():
+                                                    sys.stdout.write("    " + ln + "\n")
+                                            sys.stdout.flush()
+                                except FileNotFoundError:
+                                    pass
+                                break
+                    except FileNotFoundError:
+                        pass
+                finally:
+                    sftp.close()
+            except (OSError, EOFError, self.paramiko.SSHException) as exc:
+                warn(f"SSH stream interrupted ({exc}) — job continues safely on server, reconnecting...")
+                try:
+                    self.client.close()
+                except Exception:
+                    pass
+                time.sleep(2)
+
+        cleanup = f"rm -f {shlex.quote(script_path)} {shlex.quote(log_path)} {shlex.quote(rc_path)} {shlex.quote(pid_path)}"
+        if use_sudo:
+            self.sudo(cleanup, check=False)
+        else:
+            self.run(cleanup, check=False)
+
+        full_out = "".join(collected)
+        if check and (final_rc is None or final_rc != 0):
+            fail(f"Remote command failed (exit {final_rc}): {cmd}\n{full_out[-2500:]}")
+        return (final_rc if final_rc is not None else -1), full_out
+
+    def run(self, cmd: str, *, check: bool = True, stream: bool = False, stdin_text: str | None = None, retries: int = 3) -> tuple[int, str, str]:
+        last_exc: Exception | None = None
+        for attempt in range(retries):
+            try:
+                return self._run_once(cmd, check=check, stream=stream, stdin_text=stdin_text)
+            except (OSError, EOFError, self.paramiko.SSHException) as exc:
+                last_exc = exc
+                if attempt < retries - 1:
+                    warn(f"SSH transient disconnect ({exc}); reconnecting ({attempt + 1}/{retries - 1})...")
+                    try:
+                        self.client.close()
+                    except Exception:
+                        pass
+                    time.sleep(2)
+                    continue
+                break
+        if check:
+            fail(f"Remote command aborted after {retries} SSH attempts: {cmd}\n{last_exc}")
+        return -1, "", str(last_exc or "")
+
+    def _run_once(self, cmd: str, *, check: bool = True, stream: bool = False, stdin_text: str | None = None) -> tuple[int, str, str]:
+        self.ensure_connected()
+        stdin, stdout, stderr = self.client.exec_command(f"bash -lc {shlex.quote(cmd)}", get_pty=False, timeout=300)
+        if stream:
+            stdout.channel.set_combine_stderr(True)
         if stdin_text is not None:
             stdin.write(stdin_text)
             stdin.flush()
-            stdin.channel.shutdown_write()
+        stdin.channel.shutdown_write()
         out_chunks: list[str] = []
         if stream:
             for line in iter(stdout.readline, ""):
                 sys.stdout.write("    " + line)
+                sys.stdout.flush()
                 out_chunks.append(line)
+            err = ""
         else:
             out_chunks.append(stdout.read().decode("utf-8", errors="replace"))
-        err = stderr.read().decode("utf-8", errors="replace")
+            err = stderr.read().decode("utf-8", errors="replace")
         rc = stdout.channel.recv_exit_status()
         out = "".join(out_chunks)
         if check and rc != 0:
@@ -326,6 +463,7 @@ class RemoteClient:
         return self.run(wrapped, check=check, stream=stream, stdin_text=stdin_payload)
 
     def get_text(self, remote_path: str) -> str | None:
+        self.ensure_connected()
         sftp = self.client.open_sftp()
         try:
             with sftp.open(remote_path, "r") as fp:
@@ -337,6 +475,7 @@ class RemoteClient:
             sftp.close()
 
     def put_text(self, remote_path: str, content: str, mode: int = 0o600) -> None:
+        self.ensure_connected()
         sftp = self.client.open_sftp()
         try:
             parent = os.path.dirname(remote_path)
@@ -615,13 +754,16 @@ def main() -> None:
         if has_repo != 0:
             ok(f"Cloning {cfg['git_url']} -> {remote_repo}")
             ssh.run(f"mkdir -p {shlex.quote(os.path.dirname(remote_repo))}")
-            ssh.run(f"git clone -b {shlex.quote(cfg['branch'])} {shlex.quote(cfg['git_url'])} {shlex.quote(remote_repo)}", stream=True)
+            ssh.run_resilient(
+                f"git -c http.version=HTTP/1.1 clone -b {shlex.quote(cfg['branch'])} {shlex.quote(cfg['git_url'])} {shlex.quote(remote_repo)}",
+                stream=True,
+            )
         else:
             ok(f"Updating existing checkout in {remote_repo}")
-            ssh.run(
+            ssh.run_resilient(
                 f"cd {shlex.quote(remote_repo)} && "
                 f"git remote set-url origin {shlex.quote(cfg['git_url'])} && "
-                f"git fetch origin {shlex.quote(cfg['branch'])} && "
+                f"git -c http.version=HTTP/1.1 fetch origin {shlex.quote(cfg['branch'])} && "
                 f"git checkout -B {shlex.quote(cfg['branch'])} origin/{shlex.quote(cfg['branch'])}",
                 stream=True,
             )
@@ -643,13 +785,14 @@ def main() -> None:
         step(6, total_steps, f"Building & Starting BotDelus Stack ({cfg['db_mode'].upper()} + Redis + Celery + Gunicorn + React)")
         compose_cmd = f"cd {shlex.quote(remote_repo)} && COMPOSE_PARALLEL_LIMIT=1 docker compose -p {COMPOSE_PROJECT} -f {compose_file} --env-file Back-End/.env"
         # Use sudo if user's current non-interactive SSH session doesn't have docker group loaded yet
-        docker_runner = ssh.run if ssh.run("docker info >/dev/null 2>&1", check=False)[0] == 0 else ssh.sudo
+        use_sudo = ssh.run("docker info >/dev/null 2>&1", check=False)[0] != 0
+        docker_runner = ssh.run if not use_sudo else ssh.sudo
         ok("Building backend image (single shared build for web/worker/beat)...")
-        docker_runner(f"{compose_cmd} build web", stream=True)
+        ssh.run_resilient(f"{compose_cmd} build web", use_sudo=use_sudo, stream=True)
         ok("Building frontend bundle (Vite + React)...")
-        docker_runner(f"{compose_cmd} build frontend", stream=True)
+        ssh.run_resilient(f"{compose_cmd} build frontend", use_sudo=use_sudo, stream=True)
         ok("Starting isolated BotDelus containers...")
-        docker_runner(f"{compose_cmd} up -d --no-build --remove-orphans", stream=True)
+        ssh.run_resilient(f"{compose_cmd} up -d --no-build --remove-orphans", use_sudo=use_sudo, stream=True)
 
         ok("Waiting for API & Frontend health check...")
         healthy = False
@@ -693,6 +836,16 @@ def main() -> None:
             ok(f"Live verification PASSED! Site URL: {proto}://{cfg['domain']}")
         else:
             warn(f"Local container is healthy on 127.0.0.1:{web_port}, external check returned: {meta_out[:200]}")
+
+        # External client-perspective HTTPS check from deployer host
+        try:
+            req = urllib.request.Request(f"{proto}://{cfg['domain']}/health/", headers={"User-Agent": "BotDelus-Deploy/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                ext_body = r.read().decode("utf-8", errors="replace")
+                if r.status == 200 and '"ok"' in ext_body:
+                    ok(f"Public Cloudflare HTTPS edge check PASSED ({proto}://{cfg['domain']}/health/ -> 200 OK)")
+        except Exception as exc:
+            warn(f"Public edge check ({proto}://{cfg['domain']}/health/) note: {exc}")
 
         print(f"\n\033[92m★ BotDelus deployed cleanly -> {proto}://{cfg['domain']}\033[0m")
     finally:
