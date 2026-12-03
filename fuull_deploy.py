@@ -581,6 +581,8 @@ def build_production_env(local_env: dict[str, str], remote_env: dict[str, str], 
     merged["TELEGRAM_WEBHOOK_BASE_URL"] = f"https://{domain}"
     merged["BOTDELUS_WEB_BIND"] = f"127.0.0.1:{web_port}"
     merged["BOTDELUS_API_BIND"] = f"127.0.0.1:{api_port}"
+    if not str(merged.get("SENTRY_DSN", "")).lower().startswith(("http://", "https://")):
+        merged["SENTRY_DSN"] = ""
     merged.setdefault("AI_MAX_ATTEMPTS", "40")
     merged.setdefault("AI_REQUEST_TIMEOUT", "25")
     merged.setdefault("SUPPORT_EMAIL", cfg["support_email"])

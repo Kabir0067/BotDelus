@@ -552,7 +552,10 @@ LOGGING = {
 }
 
 # --------------------------------------------------------------------------- error monitoring (optional)
-SENTRY_DSN = env("SENTRY_DSN")
+SENTRY_DSN = (env("SENTRY_DSN") or "").strip()
+if SENTRY_DSN and not SENTRY_DSN.lower().startswith(("http://", "https://")):
+    warnings.warn("SENTRY_DSN is not a valid http(s) DSN — Sentry disabled.")
+    SENTRY_DSN = ""
 if SENTRY_DSN and not TESTING:
     try:
         import sentry_sdk
