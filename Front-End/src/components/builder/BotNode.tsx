@@ -17,6 +17,7 @@ export const NODE_ICONS: Record<string, any> = {
 const OUTPUT_LABELS: Record<string, Record<string, string>> = {
   ru: { true: "Да", false: "Нет", success: "Успех", error: "Ошибка", paid: "Оплачено", not_paid: "Не оплачено", exit: "Выход" },
   en: { true: "Yes", false: "No", success: "Success", error: "Error", paid: "Paid", not_paid: "Not paid", exit: "Exit" },
+  tg: { true: "Ҳа", false: "Не", success: "Муваффақ", error: "Хато", paid: "Пардохт шуд", not_paid: "Пардохт нашуд", exit: "Баромад" },
 };
 const OUTPUT_COLORS: Record<string, string> = {
   true: "#34d399", false: "#fb7185", success: "#34d399", error: "#fb7185", paid: "#34d399", not_paid: "#fb7185", exit: "#fbbf24",
@@ -25,7 +26,7 @@ const OUTPUT_COLORS: Record<string, string> = {
 export interface BotNodeData {
   nodeType: string;
   spec?: any;
-  lang?: "ru" | "en";
+  lang?: "ru" | "en" | "tg";
   hasError?: boolean;
   [key: string]: any;
 }
@@ -81,7 +82,7 @@ function BotNodeComponent({ id, data, selected }: NodeProps) {
   const outputs: { id?: string; label?: string; color?: string }[] =
     spec.outputs === "dynamic:buttons"
       ? (d.buttons || []).map((b: any) => ({ id: b.id, label: b.label || "…" }))
-      : (spec.outputs || ["default"]).map((o: string) => (o === "default" ? {} : { id: o, label: OUTPUT_LABELS[lang][o] || o, color: OUTPUT_COLORS[o] }));
+      : (spec.outputs || ["default"]).map((o: string) => (o === "default" ? {} : { id: o, label: (OUTPUT_LABELS[lang] ?? OUTPUT_LABELS.en)[o] || o, color: OUTPUT_COLORS[o] }));
   const isTrigger = d.nodeType === "start" || d.nodeType === "command";
   const text = preview(d);
 

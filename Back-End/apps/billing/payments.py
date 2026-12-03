@@ -160,7 +160,22 @@ def upload_receipt(invoice: Invoice, upload) -> Invoice:
               f"Workspace: {invoice.workspace.name}\nPlan: {invoice.plan.code} × {invoice.months}\n"
               f"Amount: {invoice.amount} {invoice.currency}\nReview: /api/v1/staff/invoices/{invoice.pk}/review/",
               settings.DEFAULT_FROM_EMAIL, [settings.SUPPORT_EMAIL], fail_silently=True)
+    transaction.on_commit(lambda: _send_receipt_to_telegram(invoice.pk))
     return invoice
+
+
+def _send_receipt_to_telegram(invoice_id) -> None:
+    from apps.wallet import telegram_review
+
+    if not telegram_review.configured():
+        return
+    invoice = Invoice.objects.select_related("workspace", "plan").filter(pk=invoice_id).first()
+    if invoice is None or not invoice.receipt:
+        return
+    try:
+        telegram_review.send_invoice_for_review(invoice)
+    except Exception:  # the invoice stays "under review" and is visible to staff in the admin
+        logger.exception("Could not send invoice %s receipt to Telegram", invoice_id)
 
 
 def verify_stripe_signature(payload: bytes, header: str, secret: str, tolerance: int = 300) -> bool:

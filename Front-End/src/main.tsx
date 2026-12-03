@@ -28,8 +28,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ErrorBoundary full><App /></ErrorBoundary>
-        <Toaster theme="dark" position="top-right" richColors closeButton
-          toastOptions={{ className: "!rounded-2xl !border-white/10 !bg-ink-900/90 !backdrop-blur-xl" }} />
+        <Toaster theme="dark" position="top-center" richColors closeButton duration={3500} visibleToasts={3} offset={20} gap={10}
+          toastOptions={{ className: "!rounded-2xl !border-white/10 !bg-ink-900/90 !backdrop-blur-xl !shadow-2xl" }} />
       </BrowserRouter>
     </QueryClientProvider>
   </React.StrictMode>,

@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import logging
+import mimetypes
 
 import httpx
 from django.conf import settings
@@ -57,7 +58,10 @@ def _caption(topup: TopUpRequest, footer: str = "") -> str:
         f"👤 {html.escape(user.email)}",
         f"💰 Заявлено: <b>{topup.amount} {settings.WALLET_CURRENCY}</b>",
         f"🤖 AI прочитал: {ai_line}",
-        f"⚠️ Почему вручную: {html.escape(explain((topup.ai_result or {}).get('reasons') or []))}",
+    ]
+    if topup.decided_by != "ai":
+        lines.append(f"⚠️ Почему вручную: {html.escape(explain((topup.ai_result or {}).get('reasons') or []))}")
+    lines += [
         f"🕒 {timezone.localtime(topup.created_at).strftime('%d.%m.%Y %H:%M')}",
     ]
     if footer:
@@ -72,19 +76,95 @@ def _keyboard(topup: TopUpRequest) -> dict:
     ]]}
 
 
-def send_for_review(topup: TopUpRequest) -> None:
-    chat = settings.WALLET_TELEGRAM_CHAT_ID
-    topup.receipt.open("rb")
+def _send_receipt(file_field, mime: str, payload: dict) -> dict:
+    """Posts the receipt itself (photo, or a document for PDF/HEIC) with the caption to the managers' group."""
+    file_field.open("rb")
     try:
-        content = topup.receipt.read()
+        content = file_field.read()
     finally:
-        topup.receipt.close()
-    is_image = topup.mime_type.startswith("image/") and topup.mime_type != "image/heic"
+        file_field.close()
+    mime = mime or mimetypes.guess_type(file_field.name)[0] or "application/octet-stream"
+    is_image = mime.startswith("image/") and mime != "image/heic"
     method, field = ("sendPhoto", "photo") if is_image else ("sendDocument", "document")
-    name = topup.receipt.name.rsplit("/", 1)[-1]
-    message = api(method, {"chat_id": chat, "caption": _caption(topup), "parse_mode": "HTML", "reply_markup": _keyboard(topup)},
-                  files={field: (name, content, topup.mime_type or "application/octet-stream")})
-    TopUpRequest.objects.filter(pk=topup.pk).update(telegram_chat_id=str(chat), telegram_message_id=message["message_id"])
+    name = file_field.name.rsplit("/", 1)[-1]
+    try:
+        return api(method, {"chat_id": settings.WALLET_TELEGRAM_CHAT_ID, **payload}, files={field: (name, content, mime)})
+    except RuntimeError:
+        if method != "sendPhoto":
+            raise
+        # Telegram rejects some photos (too big / odd dimensions) — the same file as a document always goes through.
+        return api("sendDocument", {"chat_id": settings.WALLET_TELEGRAM_CHAT_ID, **payload}, files={"document": (name, content, mime)})
+
+
+def send_for_review(topup: TopUpRequest) -> None:
+    message = _send_receipt(topup.receipt, topup.mime_type,
+                            {"caption": _caption(topup), "parse_mode": "HTML", "reply_markup": _keyboard(topup)})
+    TopUpRequest.objects.filter(pk=topup.pk).update(telegram_chat_id=str(settings.WALLET_TELEGRAM_CHAT_ID),
+                                                    telegram_message_id=message["message_id"])
+
+
+def send_auto_approved(topup: TopUpRequest) -> None:
+    """Top-ups confirmed by AI are posted too, so managers see every receipt and every confirmation."""
+    message = _send_receipt(topup.receipt, topup.mime_type,
+                            {"caption": _caption(topup, "✅ <b>Подтверждено автоматически</b> (AI) — баланс пополнен"),
+                             "parse_mode": "HTML"})
+    TopUpRequest.objects.filter(pk=topup.pk).update(telegram_chat_id=str(settings.WALLET_TELEGRAM_CHAT_ID),
+                                                    telegram_message_id=message["message_id"])
+
+
+# --------------------------------------------------------------------------- plan invoices (bank transfer)
+def _invoice_caption(invoice, footer: str = "") -> str:
+    lines = [
+        f"🧾 <b>Оплата тарифа {html.escape(invoice.number)}</b>",
+        f"🏢 {html.escape(invoice.workspace.name)}",
+        f"📦 {html.escape(invoice.plan.code.title())} × {invoice.months} мес.",
+        f"💰 <b>{invoice.amount} {invoice.currency}</b>",
+        f"🕒 {timezone.localtime(invoice.receipt_uploaded_at or invoice.created_at).strftime('%d.%m.%Y %H:%M')}",
+    ]
+    if footer:
+        lines += ["", footer]
+    return "\n".join(lines)[:1024]
+
+
+def send_invoice_for_review(invoice) -> None:
+    _send_receipt(invoice.receipt, "", {
+        "caption": _invoice_caption(invoice), "parse_mode": "HTML",
+        "reply_markup": {"inline_keyboard": [[
+            {"text": f"✅ Подтвердить {invoice.amount} {invoice.currency}", "callback_data": f"wi:a:{invoice.pk}"},
+            {"text": "❌ Отклонить", "callback_data": f"wi:r:{invoice.pk}"},
+        ]]},
+    })
+
+
+def _handle_invoice(callback: dict, action: str, invoice_id: str, user: dict) -> None:
+    from apps.billing import payments
+    from apps.billing.models import Invoice
+    from apps.common.exceptions import AppError
+
+    message = callback.get("message") or {}
+    invoice = Invoice.objects.select_related("workspace", "plan").filter(pk=invoice_id).first()
+    if invoice is None or invoice.status not in (Invoice.Status.PENDING, Invoice.Status.UNDER_REVIEW):
+        api("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Уже обработано"})
+        return
+    who = html.escape(_reviewer(user).split(":", 1)[1])
+    try:
+        if action == "a":
+            payments.mark_paid(invoice, note=f"Telegram: {_reviewer(user)}")
+            footer, answer = f"✅ <b>Подтверждено</b> — {who}", "Тариф активирован ✅"
+        else:
+            payments.reject(invoice, reviewer=None, note=f"Telegram: {_reviewer(user)}")
+            footer, answer = f"❌ <b>Отклонено</b> — {who}", "Оплата отклонена"
+    except AppError:
+        api("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Уже обработано"})
+        return
+    invoice.refresh_from_db()
+    try:
+        api("editMessageCaption", {"chat_id": (message.get("chat") or {}).get("id"), "message_id": message.get("message_id"),
+                                   "caption": _invoice_caption(invoice, footer), "parse_mode": "HTML",
+                                   "reply_markup": {"inline_keyboard": []}})
+    except Exception:
+        logger.warning("Could not edit invoice review message for %s", invoice.pk, exc_info=True)
+    api("answerCallbackQuery", {"callback_query_id": callback["id"], "text": answer})
 
 
 def _reviewer(user: dict) -> str:
@@ -114,12 +194,15 @@ def handle_update(update: dict) -> None:
         data = str(callback.get("data") or "")
         message = callback.get("message") or {}
         user = callback.get("from") or {}
-        if not data.startswith("wt:"):
+        if not data.startswith(("wt:", "wi:")):
             return
         if not _allowed((message.get("chat") or {}).get("id"), user):
             api("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "⛔ Нет прав", "show_alert": True})
             return
-        _, action, topup_id = data.split(":", 2)
+        prefix, action, topup_id = data.split(":", 2)
+        if prefix == "wi":
+            _handle_invoice(callback, action, topup_id, user)
+            return
         topup = TopUpRequest.objects.select_related("wallet__user").filter(pk=topup_id).first()
         if topup is None or topup.status != TopUpRequest.Status.REVIEW:
             api("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Уже обработано"})

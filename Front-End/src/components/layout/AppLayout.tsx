@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Avatar, LanguageSwitcher, Logo, PageLoader } from "@/components/ui";
+import { Avatar, LanguageSwitcher, Logo, PageLoader, useDismiss } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useSubscription } from "@/lib/hooks";
 import { useLang, useT } from "@/lib/i18n";
@@ -113,6 +113,7 @@ function Notifications() {
   const lang = useLang();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, () => setOpen(false));
   const { data: count } = useQuery({ queryKey: ["unread"], queryFn: () => api.get("/notifications/unread-count/"), refetchInterval: 60_000 });
   const { data: list } = useQuery({ queryKey: ["notifications"], queryFn: () => api.get("/notifications/"), enabled: open });
   const readAll = async () => {
@@ -121,7 +122,7 @@ function Notifications() {
     qc.invalidateQueries({ queryKey: ["notifications"] });
   };
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <button className="btn-glass btn-icon relative" onClick={() => setOpen((v) => !v)} aria-label={t("nav.notifications")}>
         <Bell className="h-4 w-4" />
         {!!count?.unread && (
@@ -133,7 +134,6 @@ function Notifications() {
       <AnimatePresence>
         {open && (
           <>
-            <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
             <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
               className="glass-strong absolute right-0 z-40 mt-2 w-[340px] max-w-[90vw] p-2">
               <div className="flex items-center justify-between px-3 py-2">
@@ -169,6 +169,7 @@ function UserMenu() {
   const qc = useQueryClient();
   const { user, refresh, logout } = useSession();
   const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, () => setOpen(false));
   const doLogout = async () => {
     try {
       if (refresh) await api.post("/auth/logout/", { refresh });
@@ -178,7 +179,7 @@ function UserMenu() {
     navigate("/");
   };
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <button className="flex items-center gap-2 rounded-2xl p-1 pr-2 transition hover:bg-white/[0.06]" onClick={() => setOpen((v) => !v)}>
         <Avatar name={user?.full_name || user?.email} src={user?.avatar_url} size={34} />
         <ChevronDown className="hidden h-4 w-4 text-slate-400 sm:block" />
@@ -186,7 +187,6 @@ function UserMenu() {
       <AnimatePresence>
         {open && (
           <>
-            <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
             <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
               className="glass-strong absolute right-0 z-40 mt-2 w-64 p-2">
               <div className="px-3 py-2.5">

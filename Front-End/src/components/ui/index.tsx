@@ -176,6 +176,28 @@ export function StatCard({ label, value, delta, icon, accent = "brand" }: {
   );
 }
 
+/* ------------------------------------------------------------------ dropdowns */
+/** Closes a dropdown / popover on a click outside of it or on Escape. Attach the returned ref to the wrapper. */
+export function useDismiss<T extends HTMLElement = HTMLDivElement>(open: boolean, close: () => void) {
+  const ref = useRef<T>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) closeRef.current();
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && closeRef.current();
+    document.addEventListener("pointerdown", onPointer, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return ref;
+}
+
 /* ------------------------------------------------------------------ modal */
 export function Modal({ open, onClose, title, children, wide = false, footer }: {
   open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; wide?: boolean; footer?: ReactNode;
@@ -285,6 +307,7 @@ export function OtpInput({ value, onChange, length = 6, onComplete, autoFocus = 
 export function LanguageSwitcher({ compact = false, onChange }: { compact?: boolean; onChange?: (l: Lang) => void }) {
   const { lang, setLang } = useSession();
   const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, () => setOpen(false));
   const t = useT();
   const choose = (l: Lang) => {
     setLang(l);
@@ -292,7 +315,7 @@ export function LanguageSwitcher({ compact = false, onChange }: { compact?: bool
     onChange?.(l);
   };
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <button className="btn-glass btn-sm h-9" onClick={() => setOpen((v) => !v)}>
         <Globe className="h-4 w-4" /> {compact ? lang.toUpperCase() : t(`lang.${lang}`)} <ChevronDown className="h-3 w-3 opacity-60" />
       </button>

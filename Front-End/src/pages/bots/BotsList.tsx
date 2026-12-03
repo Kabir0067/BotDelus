@@ -4,7 +4,7 @@ import { Bot, Camera, Copy, Globe, MessageCircle, MoreHorizontal, Pause, Play, P
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { confirmAction, EmptyState, PageHeader, Skeleton, StatusDot } from "@/components/ui";
+import { confirmAction, EmptyState, PageHeader, Skeleton, StatusDot, useDismiss } from "@/components/ui";
 import { api } from "@/lib/api";
 import { notifyError, useDebounced } from "@/lib/hooks";
 import { useLang, useT } from "@/lib/i18n";
@@ -24,6 +24,7 @@ function BotMenu({ bot }: { bot: any }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, () => setOpen(false));
   const run = async (fn: () => Promise<any>, message?: string) => {
     setOpen(false);
     try {
@@ -35,11 +36,10 @@ function BotMenu({ bot }: { bot: any }) {
     }
   };
   return (
-    <div className="relative" onClick={(e) => e.preventDefault()}>
+    <div ref={ref} className="relative" onClick={(e) => e.preventDefault()}>
       <button className="btn-icon btn-ghost" onClick={() => setOpen((v) => !v)}><MoreHorizontal className="h-4 w-4" /></button>
       {open && (
         <>
-          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
           <div className="glass-strong absolute right-0 z-40 mt-1 w-48 p-1.5">
             <button className="nav-link w-full" onClick={() => run(async () => {
               const copy = await api.post(`/bots/${bot.id}/duplicate/`);
