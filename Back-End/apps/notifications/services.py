@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
@@ -102,9 +103,16 @@ def send_otp_email(*, email: str, code: str, purpose: str, language: str = "en",
     t = _fmt({**copy.OTP_COMMON[language], **copy.OTP[purpose][language]}, code=code,
              minutes=settings.OTP_TTL_MINUTES)
     name = getattr(user, "first_name", "") if user else ""
+    qs = urlencode({"email": email, "code": code})
+    if purpose == "verify_email":
+        cta_url = f"{settings.FRONTEND_URL}/auth/verify?{qs}"
+    elif purpose == "reset_password":
+        cta_url = f"{settings.FRONTEND_URL}/auth/forgot-password?{qs}"
+    else:
+        cta_url = f"{settings.FRONTEND_URL}/settings"
     subject, html, text = render_email(
         "otp", language, to_email=email, name=name, t=t,
-        extra={"code": code, "digits": list(code), "request_ip": client_ip(request),
+        extra={"code": code, "digits": list(code), "cta_url": cta_url, "request_ip": client_ip(request),
                "request_time": timezone.localtime().strftime("%d.%m.%Y %H:%M")},
     )
     # OTP is sent synchronously so the user immediately learns about delivery problems.
@@ -168,7 +176,7 @@ def send_lead_email(user, bot, lead):
     rows = [(str(k).replace("_", " ").capitalize(), str(v)[:500]) for k, v in (lead.data or {}).items()]
     subject, html, text = render_email(
         "lead", language, to_email=user.email, name=user.display_name, t=t,
-        extra={"rows": rows, "cta_url": f"{settings.FRONTEND_URL}/bots/{bot.pk}/leads"},
+        extra={"rows": rows, "cta_url": f"{settings.FRONTEND_URL}/bots/{bot.pk}/audience?tab=leads"},
     )
     return deliver(to_email=user.email, template="lead", subject=subject, html=html, text=text,
                    language=language, purpose="lead", user=user, fail_silently=True)

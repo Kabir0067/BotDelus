@@ -123,7 +123,8 @@ def classify_error(status: int, text: str, headers=None) -> ProviderError:
                                                "is not available", "deprecated", "no allowed providers")):
         return ProviderError("not_found", snippet, status, 6 * 3600, "model")
     if status in (400, 422):
-        return ProviderError("bad_request", snippet, status, 120, "model")
+        cooldown = 600 if any(s in low for s in ("not enabled", "not supported", "invalid argument")) else 120
+        return ProviderError("bad_request", snippet, status, cooldown, "model")
     if status == 408 or status >= 500:
         return ProviderError("server", snippet, status, retry or 30, "model")
     return ProviderError("server", snippet or f"HTTP {status}", status, 30, "model")

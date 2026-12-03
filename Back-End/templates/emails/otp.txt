@@ -5,7 +5,9 @@
 {{ t.intro }}
 
 {{ t.code_label }}: {{ code }}
-{{ t.expires }}
+{{ t.expires }}{% if cta_url %}
+
+{{ t.cta|default:"Open" }}: {{ cta_url }}{% endif %}
 
 {{ t.security_title }}: {{ t.security }}
 

@@ -1,4 +1,4 @@
-"""Bilingual copy for every transactional e-mail."""
+"""Trilingual copy (EN / RU / TG) for every transactional e-mail."""
 
 COMMON = {
     "en": {
@@ -43,7 +43,7 @@ OTP_COMMON = {
     "en": {
         "code_label": "Your one-time code",
         "expires": "The code is valid for {minutes} minutes.",
-        "copy_hint": "Code:",
+        "copy_hint": "Tap or double-click below to select & copy the code:",
         "security_title": "Keep it secret",
         "security": "Never share this code with anyone. BotDelus employees will never ask you for it.",
         "ignore": "Didn't request this? Simply ignore this e-mail — your account stays safe.",
@@ -52,7 +52,7 @@ OTP_COMMON = {
     "ru": {
         "code_label": "Ваш одноразовый код",
         "expires": "Код действителен {minutes} минут.",
-        "copy_hint": "Код:",
+        "copy_hint": "Нажмите или выделите ниже, чтобы скопировать код:",
         "security_title": "Никому не сообщайте код",
         "security": "Не передавайте этот код никому. Сотрудники BotDelus никогда не попросят его у вас.",
         "ignore": "Не запрашивали код? Просто проигнорируйте это письмо — ваш аккаунт в безопасности.",
@@ -61,7 +61,7 @@ OTP_COMMON = {
     "tg": {
         "code_label": "Рамзи якдафъаинаи шумо",
         "expires": "Рамз {minutes} дақиқа эътибор дорад.",
-        "copy_hint": "Рамз:",
+        "copy_hint": "Барои нусха гирифтан ба рамзи зерин пахш кунед:",
         "security_title": "Ин рамзро ба касе надиҳед",
         "security": "Ин рамзро ба касе нафиристед. Кормандони BotDelus ҳеҷ гоҳ онро намепурсанд.",
         "ignore": "Рамзро дархост накардаед? Ин мактубро нодида гиред — ҳисоби шумо бехатар аст.",
@@ -77,6 +77,7 @@ OTP = {
             "badge": "E-mail verification",
             "title": "Confirm your e-mail",
             "intro": "Welcome to BotDelus! Enter the code below to confirm your e-mail address and activate your account.",
+            "cta": "Confirm e-mail in 1 click",
         },
         "ru": {
             "subject": "{code} — ваш код подтверждения BotDelus",
@@ -84,6 +85,7 @@ OTP = {
             "badge": "Подтверждение почты",
             "title": "Подтвердите вашу почту",
             "intro": "Добро пожаловать в BotDelus! Введите код ниже, чтобы подтвердить адрес электронной почты и активировать аккаунт.",
+            "cta": "Подтвердить в 1 клик",
         },
         "tg": {
             "subject": "{code} — рамзи тасдиқи шумо дар BotDelus",
@@ -91,6 +93,7 @@ OTP = {
             "badge": "Тасдиқи почта",
             "title": "Почтаи худро тасдиқ намоед",
             "intro": "Ба BotDelus хуш омадед! Барои тасдиқи почтаи электронӣ ва фаъолсозии ҳисоб рамзи зерро ворид кунед.",
+            "cta": "Тасдиқ бо 1 клик",
         },
     },
     "reset_password": {
@@ -100,6 +103,7 @@ OTP = {
             "badge": "Password reset",
             "title": "Reset your password",
             "intro": "We received a request to reset the password of your BotDelus account. Enter this code to create a new password.",
+            "cta": "Open password reset page",
         },
         "ru": {
             "subject": "{code} — код для сброса пароля BotDelus",
@@ -107,6 +111,7 @@ OTP = {
             "badge": "Сброс пароля",
             "title": "Восстановление пароля",
             "intro": "Мы получили запрос на сброс пароля вашего аккаунта BotDelus. Введите этот код, чтобы задать новый пароль.",
+            "cta": "Перейти к сбросу пароля",
         },
         "tg": {
             "subject": "{code} — рамзи барқарорсозии пароли BotDelus",
@@ -114,6 +119,7 @@ OTP = {
             "badge": "Барқарорсозии парол",
             "title": "Барқарорсозии парол",
             "intro": "Мо дархости барқарорсозии пароли ҳисоби BotDelus-ро гирифтем. Барои гузоштани пароли нав ин рамзро ворид кунед.",
+            "cta": "Гузаштан ба барқарорсозӣ",
         },
     },
     "change_email": {
@@ -123,6 +129,7 @@ OTP = {
             "badge": "E-mail change",
             "title": "Confirm your new e-mail",
             "intro": "You asked to use this address for your BotDelus account. Enter the code to confirm the change.",
+            "cta": "Open settings",
         },
         "ru": {
             "subject": "{code} — подтвердите новую почту BotDelus",
@@ -130,6 +137,7 @@ OTP = {
             "badge": "Смена почты",
             "title": "Подтвердите новую почту",
             "intro": "Вы указали этот адрес для аккаунта BotDelus. Введите код, чтобы подтвердить изменение.",
+            "cta": "Открыть настройки",
         },
         "tg": {
             "subject": "{code} — почтаи нави BotDelus-ро тасдиқ кунед",
@@ -137,6 +145,7 @@ OTP = {
             "badge": "Ивази почта",
             "title": "Почтаи навро тасдиқ кунед",
             "intro": "Шумо ин суроғаро барои ҳисоби BotDelus нишон додед. Барои тасдиқи тағйирот рамзро ворид кунед.",
+            "cta": "Кушодани танзимот",
         },
     },
 }

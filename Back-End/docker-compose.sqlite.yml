@@ -1,0 +1,97 @@
+name: botdelus
+
+x-app: &app
+  build: .
+  restart: unless-stopped
+  volumes:
+    - ./.env:/app/.env:ro
+    - media:/app/media
+    - sqlitedata:/app/data
+  environment:
+    ENVIRONMENT: production
+    DEBUG: "false"
+    DB_ENGINE: sqlite
+    SQLITE_PATH: /app/data/db.sqlite3
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    redis:
+      condition: service_healthy
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    <<: *app
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             (python manage.py sync_ai_models || true) &&
+             gunicorn config.wsgi:application --bind 0.0.0.0:8000 --worker-class gthread --workers 2
+             --threads 8 --timeout 180 --graceful-timeout 30 --access-logfile - --forwarded-allow-ips '*'"
+    ports:
+      - "${BOTDELUS_API_BIND:-127.0.0.1:18000}:8000"
+
+  worker:
+    <<: *app
+    command: celery -A config worker -l INFO --concurrency 2 -Q celery
+    healthcheck:
+      disable: true
+
+  beat:
+    <<: *app
+    command: celery -A config beat -l INFO --schedule /tmp/celerybeat-schedule
+    healthcheck:
+      disable: true
+
+  # Atomic SQLite online hot backup every 24h into ./backups/botdelus-<Day>.sqlite3.gz
+  backup:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    volumes:
+      - sqlitedata:/app/data:ro
+      - ./backups:/backups
+    entrypoint: ["python", "-c"]
+    command:
+      - |
+        import gzip, os, shutil, sqlite3, time
+        from datetime import datetime
+        os.makedirs('/backups', exist_ok=True)
+        while True:
+            src_path = '/app/data/db.sqlite3'
+            if os.path.exists(src_path):
+                tmp_db = '/tmp/snapshot.sqlite3'
+                day = datetime.utcnow().strftime('%a')
+                out_gz = f'/backups/botdelus-{day}.sqlite3.gz'
+                try:
+                    with sqlite3.connect(f'file:{src_path}?mode=ro', uri=True, timeout=30) as src, sqlite3.connect(tmp_db) as dst:
+                        src.backup(dst)
+                    with open(tmp_db, 'rb') as f_in, gzip.open(out_gz + '.part', 'wb') as f_out:
+                        shutil.copyfileobj(f_in, f_out)
+                    os.replace(out_gz + '.part', out_gz)
+                    os.remove(tmp_db)
+                    print(f'backup ok: {out_gz}', flush=True)
+                except Exception as exc:
+                    print(f'backup FAILED: {exc}', flush=True)
+            time.sleep(86400)
+
+  frontend:
+    build: ../Front-End
+    restart: unless-stopped
+    ports:
+      - "${BOTDELUS_WEB_BIND:-127.0.0.1:18080}:80"
+    depends_on:
+      - web
+
+volumes:
+  redisdata:
+  media:
+  sqlitedata:

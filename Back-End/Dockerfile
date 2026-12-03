@@ -17,7 +17,7 @@ RUN pip install -r requirements.txt
 COPY . .
 RUN SECRET_KEY=build-only ENVIRONMENT=build DEBUG=false python manage.py collectstatic --noinput \
     && useradd --create-home --uid 1000 botdelus \
-    && mkdir -p /app/media \
+    && mkdir -p /app/media /app/data \
     && chown -R botdelus:botdelus /app
 
 USER botdelus

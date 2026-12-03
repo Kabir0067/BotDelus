@@ -1,6 +1,6 @@
 import { KeyRound } from "lucide-react";
-import { type FormEvent, useState } from "react";
-import { Link } from "react-router-dom";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Field, OtpInput, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -11,15 +11,19 @@ import { useCountdown } from "./Verify";
 
 export default function Forgot() {
   const t = useT();
+  const [params] = useSearchParams();
   const finish = useFinishAuth();
-  const [step, setStep] = useState<"email" | "code" | "password">("email");
-  const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
+  const urlEmail = params.get("email") || "";
+  const urlCode = (params.get("code") || "").replace(/\D/g, "").slice(0, 6);
+  const [step, setStep] = useState<"email" | "code" | "password">(urlEmail && urlCode ? "code" : "email");
+  const [email, setEmail] = useState(urlEmail);
+  const [code, setCode] = useState(urlCode);
   const [token, setToken] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [left, setLeft] = useCountdown(0);
+  const autoChecked = useRef(false);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -48,6 +52,13 @@ export default function Forgot() {
       setToken(res.reset_token);
       setStep("password");
     });
+
+  useEffect(() => {
+    if (urlEmail && urlCode.length === 6 && !autoChecked.current) {
+      autoChecked.current = true;
+      checkCode(urlCode);
+    }
+  });
 
   const reset = (e: FormEvent) => {
     e.preventDefault();

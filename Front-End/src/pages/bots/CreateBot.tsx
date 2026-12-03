@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  ArrowRight, Calendar, CheckCircle2, CreditCard, GraduationCap, LayoutTemplate, LifeBuoy, Magnet, PenLine, ShoppingBag, Sparkles,
+  ArrowRight, Calendar, CheckCircle2, CreditCard, GraduationCap, LayoutTemplate, LifeBuoy, Magnet, PenLine, Search, ShoppingBag, Sparkles,
   Star, Utensils, Wand2,
   Bed, Briefcase, Dumbbell, Flower2, House, Plane, Scale, Scissors, Ticket, Wrench,
 } from "lucide-react";
@@ -77,6 +77,7 @@ export default function CreateBot() {
   const [name, setName] = useState("");
   const [botLang, setBotLang] = useState<string>(lang);
   const [template, setTemplate] = useState<string | null>(null);
+  const [tplSearch, setTplSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const { data: templates } = useQuery({ queryKey: ["templates", lang], queryFn: () => api.get("/flows/templates/") });
 
@@ -161,8 +162,16 @@ export default function CreateBot() {
               )}
               {mode === "template" && (
                 <div className="space-y-5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                    <input className="input pl-10" value={tplSearch} onChange={(e) => setTplSearch(e.target.value)}
+                      placeholder={t("create.searchTemplates")} />
+                  </div>
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {(templates ?? []).map((tpl: any) => {
+                    {(templates ?? []).filter((tpl: any) => {
+                      const q = tplSearch.trim().toLowerCase();
+                      return !q || tpl.name.toLowerCase().includes(q) || tpl.description.toLowerCase().includes(q) || tpl.slug.includes(q);
+                    }).map((tpl: any) => {
                       const Icon = TEMPLATE_ICONS[tpl.icon] || LayoutTemplate;
                       return (
                         <button key={tpl.slug} onClick={() => setTemplate(tpl.slug)}

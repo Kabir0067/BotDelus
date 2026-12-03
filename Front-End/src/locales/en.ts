@@ -55,6 +55,8 @@ const en = {
     demoName: "Coffee Bot", demoOnline: "online",
     demo1: "Hi! ☕ What would you like today?", demo2: "Book a table for 2 at 7pm",
     demo3: "Done! Table for 2 at 19:00 ✅ Want to pre-order dessert?", demo4: "📅 Booking confirmed",
+    engineTitle: "Zero-Downtime Multi-AI Failover Engine",
+    engineSub: "Automatic rotation across Groq, OpenRouter & Google Gemini free models — zero manual switching.",
   },
   auth: {
     welcome: "Welcome back", loginSubtitle: "Log in to manage your bots", email: "E-mail", password: "Password",
@@ -72,6 +74,7 @@ const en = {
     inviteTitle: "You're invited!", inviteText: "{inviter} invites you to the “{workspace}” team as {role}.",
     acceptInvite: "Accept invitation", loginToAccept: "Log in or sign up with {email} to accept.",
     inviteAccepted: "You joined the team!", strength: ["Weak", "Fair", "Good", "Strong"],
+    pasteCode: "Paste code from clipboard",
     sideTitle: "Build an AI bot in 5 minutes", sidePoint1: "AI builds the bot from your description",
     sidePoint2: "Telegram, WhatsApp, Instagram and website", sidePoint3: "Payments, leads and analytics included",
   },
@@ -106,7 +109,7 @@ const en = {
     step1: "Analysing your business", step2: "Designing the menu and dialogs", step3: "Writing texts and FAQ",
     step4: "Assembling the flow", success: "Your bot is ready! 🎉", fallback: "AI was busy, so we used the best matching template.",
     useTemplate: "Use template", createBlank: "Create empty bot",
-    langAuto: "Auto (user's language)",
+    langAuto: "Auto (user's language)", searchTemplates: "Filter templates (e.g. salon, store, clinic, auto)…",
   },
   bot: {
     more: "More",

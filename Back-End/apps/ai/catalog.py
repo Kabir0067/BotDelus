@@ -218,9 +218,18 @@ def sync_groq() -> dict:
     return {"error": last_error}
 
 
+def _is_zero_price(value) -> bool:
+    if value in (None, "", 0, 0.0):
+        return True
+    try:
+        return float(value) == 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 def _is_free_openrouter(item: dict) -> bool:
     pricing = item.get("pricing") or {}
-    zero = all(str(pricing.get(k, "0")) in {"0", "0.0", "0.00", ""} for k in ("prompt", "completion", "request"))
+    zero = all(_is_zero_price(pricing.get(k)) for k in ("prompt", "completion", "request"))
     return item.get("id", "").endswith(":free") or (bool(pricing) and zero)
 
 
@@ -241,7 +250,7 @@ def sync_openrouter() -> dict:
         inputs = arch.get("input_modalities") or ["text"]
         if not model_id or not _is_free_openrouter(item) or NON_CHAT.search(model_id):
             continue
-        if outputs != ["text"] or "text" not in inputs:
+        if "text" not in outputs or "text" not in inputs:
             continue
         seen.add(model_id)
         result = _upsert("openrouter", model_id, name=item.get("name") or model_id,

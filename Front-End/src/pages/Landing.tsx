@@ -154,7 +154,7 @@ export default function Landing() {
           </motion.div>
           <p className="mt-4 text-sm text-slate-500">✓ {t("landing.note")}</p>
           <div className="mt-12 grid max-w-lg grid-cols-4 gap-3">
-            {[["5", "statBots"], ["20+", "statAi"], ["4", "statChannels"], ["3", "statLang"]].map(([n, k]) => (
+            {[["5", "statBots"], ["30+", "statAi"], ["4", "statChannels"], ["3", "statLang"]].map(([n, k]) => (
               <div key={k}>
                 <div className="font-display text-2xl font-bold text-white">{n}</div>
                 <div className="text-xs leading-tight text-slate-400">{t(`landing.${k}`)}</div>
@@ -165,11 +165,27 @@ export default function Landing() {
         <ChatDemo />
       </section>
 
-      <section className="mx-auto max-w-6xl px-5 pb-10">
+      <section className="mx-auto max-w-6xl space-y-4 px-5 pb-10">
         <motion.div {...fade} className="glass flex flex-wrap items-center justify-center gap-x-10 gap-y-4 px-6 py-6 text-slate-300">
           {[[Send, "Telegram"], [MessageCircle, "WhatsApp"], [Camera, "Instagram"], [Globe, "Website"], [Star, "Telegram Stars"]].map(([Icon, name]: any) => (
             <span key={name} className="flex items-center gap-2 text-sm font-semibold"><Icon className="h-5 w-5 text-brand-300" />{name}</span>
           ))}
+        </motion.div>
+        <motion.div {...fade} className="glass-strong glass-shine flex flex-col items-start justify-between gap-4 px-6 py-5 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-3.5">
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-brand-500/40 to-aqua-500/30 text-aqua-300 ring-1 ring-white/10">
+              <Brain className="h-5 w-5" />
+            </span>
+            <div>
+              <div className="text-sm font-semibold text-white">{t("landing.engineTitle")}</div>
+              <div className="text-xs text-slate-400">{t("landing.engineSub")}</div>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {["Groq", "OpenRouter", "Google Gemini", "Whisper Voice"].map((provider) => (
+              <span key={provider} className="chip border-aqua-400/25 bg-aqua-500/10 text-aqua-200">{provider}</span>
+            ))}
+          </div>
         </motion.div>
       </section>
 

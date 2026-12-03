@@ -27,10 +27,11 @@ from datetime import datetime
 from pathlib import Path
 
 # ==============================================================================
-#  USER CONFIGURATION (Leave GIT_REPO_URL empty until you paste your repo link)
+#  DEPLOYMENT CONFIGURATION
 # ==============================================================================
-GIT_REPO_URL = ""  # <-- Линки Git-ро ҳамин ҷо гузоред (масалан: https://github.com/user/botdelus.git)
+GIT_REPO_URL = "https://github.com/Kabir0067/BotDelus.git"
 DEFAULT_BRANCH = "main"
+DEFAULT_DB_MODE = "sqlite"  # "sqlite" (fast zero-overhead default) | "postgres"
 
 SERVER_HOST = "185.184.71.29"
 SERVER_PORT = 22
@@ -127,9 +128,24 @@ def ensure_paramiko():
     try:
         return importlib.import_module("paramiko")
     except ImportError:
-        warn("Installing 'paramiko' (SSH library) into current Python environment...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "paramiko"])
-        return importlib.import_module("paramiko")
+        for sp in (
+            BACKEND_DIR / ".venv" / "Lib" / "site-packages",
+            *sorted((BACKEND_DIR / ".venv" / "lib").glob("python*/site-packages")),
+        ):
+            if sp.exists() and str(sp) not in sys.path:
+                sys.path.append(str(sp))
+        try:
+            return importlib.import_module("paramiko")
+        except ImportError:
+            warn("Installing 'paramiko' (SSH library)...")
+            py_candidates = [sys.executable, str(BACKEND_DIR / ".venv" / "Scripts" / "python.exe"), str(BACKEND_DIR / ".venv" / "bin" / "python")]
+            for py_bin in py_candidates:
+                if Path(py_bin).exists() and subprocess.run([py_bin, "-m", "pip", "install", "--quiet", "paramiko"], check=False).returncode == 0:
+                    for sp in (BACKEND_DIR / ".venv" / "Lib" / "site-packages", *sorted((BACKEND_DIR / ".venv" / "lib").glob("python*/site-packages"))):
+                        if sp.exists() and str(sp) not in sys.path:
+                            sys.path.append(str(sp))
+                    return importlib.import_module("paramiko")
+            fail("Could not install paramiko automatically. Run `pip install paramiko` in Back-End/.venv and retry.")
 
 
 def resolve_config(args: argparse.Namespace) -> dict[str, str]:
@@ -152,6 +168,7 @@ def resolve_config(args: argparse.Namespace) -> dict[str, str]:
     return {
         "git_url": git_url,
         "branch": (args.branch or d_env.get("GIT_BRANCH", "") or DEFAULT_BRANCH).strip(),
+        "db_mode": (args.db or d_env.get("DEPLOY_DB", "") or DEFAULT_DB_MODE).strip().lower(),
         "host": (d_env.get("DEPLOY_HOST") or SERVER_HOST).strip(),
         "port": str(int(d_env.get("DEPLOY_PORT") or SERVER_PORT)),
         "user": (d_env.get("DEPLOY_USER") or SERVER_USER).strip(),
@@ -221,7 +238,10 @@ def sync_git_repo(cfg: dict[str, str], commit_msg: str) -> None:
 
     run_local(["git", "add", "-A"])
     staged = run_local(["git", "diff", "--cached", "--name-only"], capture=True).stdout.splitlines()
-    forbidden = [p for p in staged if p.endswith(".env") or ".deploy.env" in p or "db.sqlite3" in p]
+    forbidden = [
+        p for p in staged
+        if (Path(p).name in (".env", ".deploy.env") or (Path(p).name.startswith(".env.") and not p.endswith(".example")) or "db.sqlite3" in p)
+    ]
     if forbidden:
         run_local(["git", "reset", "HEAD", "--", *forbidden])
         fail(f"Blocked forbidden files from being committed: {forbidden}")
@@ -404,9 +424,13 @@ def build_production_env(local_env: dict[str, str], remote_env: dict[str, str], 
     merged["ALLOWED_HOSTS"] = f"{domain},127.0.0.1,localhost,web"
     merged["BACKEND_URL"] = f"https://{domain}"
     merged["FRONTEND_URL"] = f"https://{domain}"
-    merged["DB_ENGINE"] = "postgres"
-    merged["POSTGRES_HOST"] = "db"
-    merged["POSTGRES_PORT"] = "5432"
+    if cfg.get("db_mode") == "postgres":
+        merged["DB_ENGINE"] = "postgres"
+        merged["POSTGRES_HOST"] = "db"
+        merged["POSTGRES_PORT"] = "5432"
+    else:
+        merged["DB_ENGINE"] = "sqlite"
+        merged["SQLITE_PATH"] = "/app/data/db.sqlite3"
     merged["REDIS_URL"] = "redis://redis:6379/0"
     merged["CORS_ALLOWED_ORIGINS"] = f"https://{domain}"
     merged["CSRF_TRUSTED_ORIGINS"] = f"https://{domain}"
@@ -415,6 +439,8 @@ def build_production_env(local_env: dict[str, str], remote_env: dict[str, str], 
     merged["TELEGRAM_WEBHOOK_BASE_URL"] = f"https://{domain}"
     merged["BOTDELUS_WEB_BIND"] = f"127.0.0.1:{web_port}"
     merged["BOTDELUS_API_BIND"] = f"127.0.0.1:{api_port}"
+    merged.setdefault("AI_MAX_ATTEMPTS", "40")
+    merged.setdefault("AI_REQUEST_TIMEOUT", "25")
     merged.setdefault("SUPPORT_EMAIL", cfg["support_email"])
     return format_env_text(merged)
 
@@ -429,8 +455,12 @@ def configure_nginx_and_ssl(ssh: RemoteClient, cfg: dict[str, str], web_port: in
     has_cert_rc, _, _ = ssh.sudo(f"test -f {shlex.quote(ssl_cert)}", check=False)
     nginx_conf = (
         f"# Managed by BotDelus fuull_deploy.py — isolated virtual host for {domain}\n"
+        f"# Supports direct DNS, Cloudflare Flexible, Full & Full (Strict)\n"
+        "map $http_cf_visitor $botdelus_cf_https { default 0; ~*\"https\" 1; }\n"
+        "map $botdelus_cf_https $botdelus_proto { 1 https; default $scheme; }\n\n"
         "server {\n"
         "    listen 80;\n"
+        "    listen [::]:80;\n"
         f"    server_name {domain};\n"
         "    client_max_body_size 25m;\n\n"
         "    location /.well-known/acme-challenge/ {\n"
@@ -442,7 +472,7 @@ def configure_nginx_and_ssl(ssh: RemoteClient, cfg: dict[str, str], web_port: in
         "        proxy_set_header Host $host;\n"
         "        proxy_set_header X-Real-IP $remote_addr;\n"
         "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-        "        proxy_set_header X-Forwarded-Proto $scheme;\n"
+        "        proxy_set_header X-Forwarded-Proto $botdelus_proto;\n"
         "        proxy_set_header Connection \"\";\n"
         "        proxy_buffering off;\n"
         "        proxy_read_timeout 300s;\n"
@@ -450,14 +480,12 @@ def configure_nginx_and_ssl(ssh: RemoteClient, cfg: dict[str, str], web_port: in
         "}\n"
     )
     if has_cert_rc == 0:
-        # Preserve existing HTTPS config if already certbot-configured unless backend port changed
         existing_conf = ssh.get_text(avail) or ""
         if f"proxy_pass http://127.0.0.1:{web_port};" in existing_conf and "443" in existing_conf:
             ok(f"Existing HTTPS Nginx virtual host for {domain} already targets port {web_port}")
             ssh.sudo("nginx -t && systemctl reload nginx")
             return True
 
-    # Write temp file and safely apply ONLY our domain's site config with automatic rollback on nginx -t error
     remote_tmp = f"/tmp/nginx-{domain}.conf"
     ssh.put_text(remote_tmp, nginx_conf, mode=0o644)
     ssh.sudo("mkdir -p /var/www/html /etc/nginx/sites-available /etc/nginx/sites-enabled")
@@ -470,33 +498,69 @@ def configure_nginx_and_ssl(ssh: RemoteClient, cfg: dict[str, str], web_port: in
     )
     ok(f"Nginx virtual host configured for {domain} -> 127.0.0.1:{web_port}")
 
-    # Verify DNS points to this server before running Certbot
     try:
         resolved = socket.gethostbyname(domain)
     except OSError:
         resolved = ""
-    if resolved != cfg["host"]:
-        warn(f"DNS for {domain} resolves to '{resolved or 'UNRESOLVED'}' instead of {cfg['host']}. Skipping Certbot SSL until DNS A-record points to {cfg['host']}.")
+    if not resolved:
+        warn(f"DNS for {domain} is unresolved right now. Skipping Certbot SSL until DNS A-record is set.")
         return False
 
-    ok(f"DNS verified ({domain} -> {resolved}). Issuing/renewing Let's Encrypt HTTPS certificate...")
+    via_cf = resolved != cfg["host"]
+    ok(f"DNS resolved ({domain} -> {resolved}{' via Cloudflare Proxy' if via_cf else ''}). Issuing Let's Encrypt SSL...")
     rc, _, err = ssh.sudo(
-        f"certbot --nginx -d {shlex.quote(domain)} --non-interactive --agree-tos --redirect "
+        f"certbot --nginx -d {shlex.quote(domain)} --non-interactive --agree-tos --no-redirect "
         f"-m {shlex.quote(cfg['support_email'])}",
         check=False,
         stream=True,
     )
     if rc == 0:
-        ok(f"HTTPS active for https://{domain}")
+        ok(f"HTTPS Let's Encrypt certificate active for https://{domain}")
         return True
-    warn(f"Certbot returned code {rc} (HTTP site still live; inspect certbot output): {err.strip()}")
-    return False
+
+    # Fallback: Origin TLS certificate so Cloudflare 'Full' SSL mode works even if HTTP-01 challenge was intercepted
+    warn(f"Certbot returned code {rc} — provisioning fallback TLS origin certificate on port 443 for Cloudflare Full mode...")
+    origin_dir = "/etc/ssl/botdelus"
+    origin_crt = f"{origin_dir}/{domain}.crt"
+    origin_key = f"{origin_dir}/{domain}.key"
+    ssh.sudo(
+        f"mkdir -p {origin_dir} && openssl req -x509 -nodes -newkey rsa:2048 -days 3650 "
+        f"-keyout {shlex.quote(origin_key)} -out {shlex.quote(origin_crt)} -subj '/CN={domain}'"
+    )
+    nginx_with_tls = (
+        nginx_conf
+        + "\nserver {\n"
+        + "    listen 443 ssl http2;\n"
+        + "    listen [::]:443 ssl http2;\n"
+        + f"    server_name {domain};\n"
+        + "    client_max_body_size 25m;\n"
+        + f"    ssl_certificate     {origin_crt};\n"
+        + f"    ssl_certificate_key {origin_key};\n"
+        + "    ssl_protocols TLSv1.2 TLSv1.3;\n\n"
+        + "    location / {\n"
+        + f"        proxy_pass http://127.0.0.1:{web_port};\n"
+        + "        proxy_http_version 1.1;\n"
+        + "        proxy_set_header Host $host;\n"
+        + "        proxy_set_header X-Real-IP $remote_addr;\n"
+        + "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+        + "        proxy_set_header X-Forwarded-Proto https;\n"
+        + "        proxy_set_header Connection \"\";\n"
+        + "        proxy_buffering off;\n"
+        + "        proxy_read_timeout 300s;\n"
+        + "    }\n"
+        + "}\n"
+    )
+    ssh.put_text(remote_tmp, nginx_with_tls, mode=0o644)
+    ssh.sudo(f"mv {shlex.quote(remote_tmp)} {shlex.quote(avail)} && nginx -t && systemctl reload nginx")
+    ok(f"HTTPS Origin TLS enabled for {domain} (compatible with Cloudflare Flexible & Full)")
+    return True
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="BotDelus automated Git + VPS full deploy")
     parser.add_argument("--git-url", default="", help="Override Git repository URL")
     parser.add_argument("--branch", default="", help="Git branch (default: main)")
+    parser.add_argument("--db", choices=["sqlite", "postgres"], default="", help="Server DB engine (default: sqlite)")
     parser.add_argument("-m", "--message", default="", help="Git commit message")
     parser.add_argument("--skip-git", action="store_true", help="Skip local git commit & push")
     parser.add_argument("--sync-env", action="store_true", help="Sync AI/Wallet/Email keys from local Back-End/.env to server")
@@ -514,7 +578,7 @@ def main() -> None:
     preflight_check(cfg, skip_git=args.skip_git)
 
     if args.check_only:
-        ok(f"Target server: {cfg['user']}@{cfg['host']}:{cfg['port']} | Domain: https://{cfg['domain']} | Branch: {cfg['branch']}")
+        ok(f"Target server: {cfg['user']}@{cfg['host']}:{cfg['port']} | Domain: https://{cfg['domain']} | DB: {cfg['db_mode']} | Branch: {cfg['branch']}")
         ok("Dry-run check complete. Ready to deploy!")
         return
 
@@ -535,8 +599,9 @@ def main() -> None:
         remote_home = home_out.strip()
         remote_repo = f"{remote_home}/{cfg['app_dir']}"
 
+        compose_file = "Back-End/docker-compose.yml" if cfg["db_mode"] == "postgres" else "Back-End/docker-compose.sqlite.yml"
         if args.logs:
-            ssh.run(f"cd {shlex.quote(remote_repo)} && docker compose -p {COMPOSE_PROJECT} -f Back-End/docker-compose.yml logs --tail=80", stream=True)
+            ssh.run(f"cd {shlex.quote(remote_repo)} && docker compose -p {COMPOSE_PROJECT} -f {compose_file} logs --tail=80", stream=True)
             return
 
         step(4, total_steps, "Checking & Installing Server Dependencies (Isolated)")
@@ -572,8 +637,8 @@ def main() -> None:
         ssh.put_text(remote_env_path, prod_env_text, mode=0o600)
         ok(f"Production Back-End/.env configured (loopback web={web_port}, api={api_port})")
 
-        step(6, total_steps, "Building & Starting BotDelus Stack (PostgreSQL + Redis + Celery + Gunicorn + React)")
-        compose_cmd = f"cd {shlex.quote(remote_repo)} && docker compose -p {COMPOSE_PROJECT} -f Back-End/docker-compose.yml --env-file Back-End/.env"
+        step(6, total_steps, f"Building & Starting BotDelus Stack ({cfg['db_mode'].upper()} + Redis + Celery + Gunicorn + React)")
+        compose_cmd = f"cd {shlex.quote(remote_repo)} && docker compose -p {COMPOSE_PROJECT} -f {compose_file} --env-file Back-End/.env"
         # Use sudo if user's current non-interactive SSH session doesn't have docker group loaded yet
         docker_runner = ssh.run if ssh.run("docker info >/dev/null 2>&1", check=False)[0] == 0 else ssh.sudo
         docker_runner(f"{compose_cmd} up -d --build --remove-orphans", stream=True)
@@ -602,8 +667,14 @@ def main() -> None:
         step(7, total_steps, f"Configuring Nginx + HTTPS ({cfg['domain']}) & Final Verification")
         ssl_ready = configure_nginx_and_ssl(ssh, cfg, web_port)
         if ssl_ready:
-            ok("Registering Telegram Wallet review webhook (setup_wallet_bot)...")
+            ok("Registering Telegram Wallet & Bot webhooks...")
             docker_runner(f"{compose_cmd} exec -T web python manage.py setup_wallet_bot", check=False, stream=True)
+            docker_runner(
+                f"{compose_cmd} exec -T web python manage.py shell -c "
+                "\"from apps.bots.models import Bot; from apps.bots.services import ensure_webhook; "
+                "[ensure_webhook(b) for b in Bot.objects.alive().exclude(telegram_token_encrypted='') if b.is_live]\"",
+                check=False,
+            )
             proto = "https"
         else:
             proto = "http"

@@ -9,10 +9,10 @@
   <title>{{ subject }}</title>
   <style>
     @media only screen and (max-width: 620px) {
-      .bg-container { width: 100% !important; }
-      .bg-px { padding-left: 22px !important; padding-right: 22px !important; }
-      .bg-digit { width: 36px !important; height: 48px !important; line-height: 48px !important; font-size: 24px !important; }
-      .bg-title { font-size: 22px !important; }
+      .bd-container { width: 100% !important; }
+      .bd-px { padding-left: 20px !important; padding-right: 20px !important; }
+      .bd-digit { width: 38px !important; height: 50px !important; line-height: 50px !important; font-size: 24px !important; }
+      .bd-title { font-size: 22px !important; }
     }
     a { color: #5b4cf0; }
   </style>
@@ -22,7 +22,7 @@
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#eef0f7;">
     <tr>
       <td align="center" style="padding:32px 12px 40px;">
-        <table role="presentation" class="bg-container" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;">
+        <table role="presentation" class="bd-container" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;">
           <!-- Logo -->
           <tr>
             <td align="center" style="padding:0 0 22px;">
@@ -50,18 +50,18 @@
             <td style="background-color:#ffffff;border-radius:22px;box-shadow:0 12px 40px rgba(31,35,55,0.08);">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td class="bg-px" style="background-color:#5b4cf0;background-image:linear-gradient(135deg,#7c6cff 0%,#4f46e5 55%,#06b6d4 100%);padding:34px 40px 30px;border-radius:22px 22px 0 0;">
-                    <span style="display:inline-block;padding:6px 12px;border-radius:999px;background-color:rgba(255,255,255,0.18);color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;">{{ t.badge }}</span>
-                    <h1 class="bg-title" style="margin:16px 0 0;font-size:26px;line-height:1.25;font-weight:800;color:#ffffff;">{{ t.title }}</h1>
+                  <td class="bd-px" style="background-color:#4f46e5;background-image:linear-gradient(135deg,#7c6cff 0%,#4f46e5 55%,#06b6d4 100%);padding:34px 40px 30px;border-radius:22px 22px 0 0;">
+                    <span style="display:inline-block;padding:6px 12px;border-radius:999px;background-color:rgba(255,255,255,0.2);color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;">{{ t.badge }}</span>
+                    <h1 class="bd-title" style="margin:16px 0 0;font-size:26px;line-height:1.25;font-weight:800;color:#ffffff;">{{ t.title }}</h1>
                   </td>
                 </tr>
                 <tr>
-                  <td class="bg-px" style="padding:32px 40px 8px;">
+                  <td class="bd-px" style="padding:32px 40px 8px;">
                     {% block content %}{% endblock %}
                   </td>
                 </tr>
                 <tr>
-                  <td class="bg-px" style="padding:12px 40px 34px;">
+                  <td class="bd-px" style="padding:12px 40px 34px;">
                     <p style="margin:18px 0 0;padding-top:18px;border-top:1px solid #eef0f7;font-size:14px;color:#6b7089;">{{ c.team }}</p>
                   </td>
                 </tr>
@@ -73,9 +73,9 @@
             <td align="center" style="padding:24px 18px 0;font-size:12px;line-height:1.7;color:#8a8fa8;">
               <p style="margin:0 0 4px;font-weight:700;color:#6b7089;">BotDelus · {{ c.tagline }}</p>
               <p style="margin:0 0 4px;">
-                <a href="{{ brand.url }}/help" style="color:#5b4cf0;text-decoration:none;">{{ c.help }}</a>
+                <a href="{{ brand.url }}/guides" style="color:#5b4cf0;text-decoration:none;">{{ c.help }}</a>
                 &nbsp;·&nbsp;
-                <a href="{{ brand.url }}/privacy" style="color:#5b4cf0;text-decoration:none;">{{ c.privacy }}</a>
+                <a href="{{ brand.url }}/legal/privacy" style="color:#5b4cf0;text-decoration:none;">{{ c.privacy }}</a>
                 &nbsp;·&nbsp;
                 <a href="mailto:{{ brand.support }}" style="color:#5b4cf0;text-decoration:none;">{{ brand.support }}</a>
               </p>
