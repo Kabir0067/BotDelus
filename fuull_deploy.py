@@ -779,7 +779,9 @@ def main() -> None:
         api_port = int(prev_api_bind.split(":")[-1]) if ":" in prev_api_bind and prev_api_bind.split(":")[-1].isdigit() else find_free_port(ssh, PREFERRED_API_PORT, exclude={web_port})
 
         prod_env_text = build_production_env(local_backend_env, existing_remote_env, cfg, web_port, api_port, args.sync_env)
-        ssh.put_text(remote_env_path, prod_env_text, mode=0o600)
+        ssh.put_text(remote_env_path, prod_env_text, mode=0o640)
+        # Container runs as uid 1000 (botdelus); deploy user stays in the group so it can still read the file.
+        ssh.sudo(f"chown 1000:$(id -g {shlex.quote(cfg['user'])}) {shlex.quote(remote_env_path)} && chmod 640 {shlex.quote(remote_env_path)}")
         ok(f"Production Back-End/.env configured (loopback web={web_port}, api={api_port})")
 
         step(6, total_steps, f"Building & Starting BotDelus Stack ({cfg['db_mode'].upper()} + Redis + Celery + Gunicorn + React)")
@@ -796,7 +798,7 @@ def main() -> None:
 
         ok("Waiting for API & Frontend health check...")
         healthy = False
-        for _ in range(30):
+        for _ in range(100):
             rc, resp, _ = ssh.run(f"curl -fsS http://127.0.0.1:{web_port}/health/ 2>/dev/null || true", check=False)
             if '"ok"' in resp:
                 healthy = True

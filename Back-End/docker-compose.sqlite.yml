@@ -33,11 +33,10 @@ services:
   web:
     <<: *app
     build: .
-    command: >
-      sh -c "python manage.py migrate --noinput &&
-             (python manage.py sync_ai_models || true) &&
-             gunicorn config.wsgi:application --bind 0.0.0.0:8000 --worker-class gthread --workers 2
-             --threads 8 --timeout 180 --graceful-timeout 30 --access-logfile - --forwarded-allow-ips '*'"
+    command:
+      - sh
+      - -c
+      - "python manage.py migrate --noinput && (python manage.py sync_ai_models || true) && exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --worker-class gthread --workers 2 --threads 8 --timeout 180 --graceful-timeout 30 --access-logfile - --forwarded-allow-ips '*'"
     ports:
       - "${BOTDELUS_API_BIND:-127.0.0.1:18000}:8000"
 
