@@ -1,7 +1,7 @@
 name: botdelus
 
 x-app: &app
-  build: .
+  image: botdelus-backend:latest
   restart: unless-stopped
   volumes:
     - ./.env:/app/.env:ro
@@ -32,6 +32,7 @@ services:
 
   web:
     <<: *app
+    build: .
     command: >
       sh -c "python manage.py migrate --noinput &&
              (python manage.py sync_ai_models || true) &&
@@ -43,12 +44,22 @@ services:
   worker:
     <<: *app
     command: celery -A config worker -l INFO --concurrency 2 -Q celery
+    depends_on:
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_started
     healthcheck:
       disable: true
 
   beat:
     <<: *app
     command: celery -A config beat -l INFO --schedule /tmp/celerybeat-schedule
+    depends_on:
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_started
     healthcheck:
       disable: true
 

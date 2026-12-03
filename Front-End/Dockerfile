@@ -4,6 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
+ENV NODE_OPTIONS="--max-old-space-size=1024"
 RUN npm run build
 
 FROM nginx:1.27-alpine

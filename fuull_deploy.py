@@ -290,6 +290,9 @@ class RemoteClient:
             kwargs["password"] = self.password
         try:
             self.client.connect(**kwargs)
+            transport = self.client.get_transport()
+            if transport is not None:
+                transport.set_keepalive(15)
         except Exception as exc:
             fail(f"SSH connection to {self.user}@{self.host}:{self.port} failed: {exc}")
 
@@ -370,8 +373,8 @@ def ensure_server_dependencies(ssh: RemoteClient, user: str) -> None:
     to_install = [p for p in missing.split() if p]
     if to_install:
         ok(f"Installing missing host packages cleanly: {', '.join(to_install)}")
-        ssh.sudo("DEBIAN_FRONTEND=noninteractive apt-get update -qq", stream=False)
-        ssh.sudo(f"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {' '.join(to_install)}", stream=True)
+        ssh.sudo("DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 update -qq", stream=False)
+        ssh.sudo(f"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 install -y -qq {' '.join(to_install)}", stream=True)
     else:
         ok("git, curl, nginx & certbot are already installed")
 
@@ -380,8 +383,8 @@ def ensure_server_dependencies(ssh: RemoteClient, user: str) -> None:
     if has_docker != 0:
         ok("Installing Docker Engine & Docker Compose v2...")
         ssh.sudo(
-            "DEBIAN_FRONTEND=noninteractive apt-get update -qq && "
-            "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl gnupg lsb-release && "
+            "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 update -qq && "
+            "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 install -y -qq ca-certificates curl gnupg lsb-release && "
             "curl -fsSL https://get.docker.com | sh && "
             "systemctl enable --now docker",
             stream=True,
@@ -638,10 +641,15 @@ def main() -> None:
         ok(f"Production Back-End/.env configured (loopback web={web_port}, api={api_port})")
 
         step(6, total_steps, f"Building & Starting BotDelus Stack ({cfg['db_mode'].upper()} + Redis + Celery + Gunicorn + React)")
-        compose_cmd = f"cd {shlex.quote(remote_repo)} && docker compose -p {COMPOSE_PROJECT} -f {compose_file} --env-file Back-End/.env"
+        compose_cmd = f"cd {shlex.quote(remote_repo)} && COMPOSE_PARALLEL_LIMIT=1 docker compose -p {COMPOSE_PROJECT} -f {compose_file} --env-file Back-End/.env"
         # Use sudo if user's current non-interactive SSH session doesn't have docker group loaded yet
         docker_runner = ssh.run if ssh.run("docker info >/dev/null 2>&1", check=False)[0] == 0 else ssh.sudo
-        docker_runner(f"{compose_cmd} up -d --build --remove-orphans", stream=True)
+        ok("Building backend image (single shared build for web/worker/beat)...")
+        docker_runner(f"{compose_cmd} build web", stream=True)
+        ok("Building frontend bundle (Vite + React)...")
+        docker_runner(f"{compose_cmd} build frontend", stream=True)
+        ok("Starting isolated BotDelus containers...")
+        docker_runner(f"{compose_cmd} up -d --no-build --remove-orphans", stream=True)
 
         ok("Waiting for API & Frontend health check...")
         healthy = False
