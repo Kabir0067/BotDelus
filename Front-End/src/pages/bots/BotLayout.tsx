@@ -47,7 +47,7 @@ function BotTabs() {
   const extra = TABS.slice(PRIMARY_TABS);
   const activeExtra = extra.find((tab) => location.pathname.split("/")[3] === tab.to);
   return (
-    <div className="glass relative mb-6 flex items-center gap-1 rounded-2xl p-1.5">
+    <div className="glass relative z-30 mb-6 flex items-center gap-1 rounded-2xl p-1.5">
       <div className="scrollbar-none flex min-w-0 flex-1 gap-1 overflow-x-auto">
         {primary.map(({ to, icon: Icon, label, end }) => (
           <NavLink key={label} to={to} end={end} className={({ isActive }) => cn("tab flex shrink-0 items-center gap-2", isActive && "active")}>
