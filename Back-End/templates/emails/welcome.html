@@ -1,0 +1,20 @@
+{% extends "emails/base.html" %}
+{% block content %}
+<p style="margin:0 0 12px;font-size:16px;line-height:1.6;font-weight:600;color:#1f2337;">{{ greeting }}</p>
+<p style="margin:0 0 22px;font-size:15px;line-height:1.7;color:#4a4f6a;">{{ t.intro }}</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  {% for step in t.steps %}
+  <tr>
+    <td style="width:44px;vertical-align:top;padding:0 0 18px;">
+      <div style="width:32px;height:32px;line-height:32px;border-radius:10px;text-align:center;font-weight:800;font-size:14px;color:#4338ca;background-color:#eeecff;">{{ forloop.counter }}</div>
+    </td>
+    <td style="vertical-align:top;padding:0 0 18px;">
+      <p style="margin:0;font-size:15px;font-weight:700;color:#1f2337;">{{ step.0 }}</p>
+      <p style="margin:4px 0 0;font-size:14px;line-height:1.6;color:#6b7089;">{{ step.1 }}</p>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% include "emails/_button.html" %}
+<p style="margin:22px 0 0;font-size:14px;line-height:1.6;color:#6b7089;">{{ t.outro }}</p>
+{% endblock %}

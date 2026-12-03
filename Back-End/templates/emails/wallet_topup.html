@@ -1,0 +1,18 @@
+{% extends "emails/base.html" %}
+{% block content %}
+<p style="margin:0 0 12px;font-size:16px;line-height:1.6;font-weight:600;color:#1f2337;">{{ greeting }}</p>
+<p style="margin:0 0 22px;font-size:15px;line-height:1.7;color:#4a4f6a;">{{ t.intro }}</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-radius:14px;background-color:{% if approved %}#ecfdf5{% else %}#fff1f2{% endif %};">
+  {% for row in t.rows %}
+  <tr>
+    <td style="padding:{% if forloop.first %}16px{% else %}6px{% endif %} 18px {% if forloop.last %}16px{% else %}6px{% endif %};font-size:14px;color:#6b7089;">{{ row.0 }}</td>
+    <td align="right" style="padding:{% if forloop.first %}16px{% else %}6px{% endif %} 18px {% if forloop.last %}16px{% else %}6px{% endif %};font-size:15px;font-weight:800;color:{% if approved %}#047857{% else %}#be123c{% endif %};">{{ row.1 }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% if not approved and reason %}
+<p style="margin:18px 0 0;padding:14px 16px;border-left:4px solid #f43f5e;border-radius:10px;background-color:#fff7f8;font-size:14px;line-height:1.6;color:#4a4f6a;"><b>{{ t.reason_label }}:</b> {{ reason }}</p>
+{% endif %}
+{% include "emails/_button.html" %}
+<p style="margin:22px 0 0;font-size:14px;line-height:1.6;color:#6b7089;">{{ t.outro }}</p>
+{% endblock %}

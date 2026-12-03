@@ -1,0 +1,16 @@
+{% autoescape off %}BotDelus — {{ t.title }}
+
+{{ greeting }}
+
+{{ t.intro }}
+
+{{ t.code_label }}: {{ code }}
+{{ t.expires }}
+
+{{ t.security_title }}: {{ t.security }}
+
+{{ t.ignore }}
+
+{{ c.team }}
+{{ brand.url }}
+{% endautoescape %}

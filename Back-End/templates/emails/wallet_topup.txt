@@ -1,0 +1,14 @@
+{% autoescape off %}BotDelus — {{ t.title }}
+
+{{ greeting }}
+
+{{ t.intro }}
+{% for row in t.rows %}
+{{ row.0 }}: {{ row.1 }}{% endfor %}
+{% if not approved and reason %}
+{{ t.reason_label }}: {{ reason }}
+{% endif %}
+{{ t.cta }}: {{ cta_url }}
+
+{{ t.outro }}
+{% endautoescape %}

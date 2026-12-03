@@ -1,0 +1,12 @@
+{% autoescape off %}BotDelus — {{ t.title }}
+
+{{ greeting }}
+
+{{ t.intro }}
+{% for row in rows %}
+- {{ row.0 }}: {{ row.1 }}{% endfor %}
+
+{{ t.cta }}: {{ cta_url }}
+
+{{ c.team }}
+{% endautoescape %}

@@ -1,0 +1,11 @@
+{% autoescape off %}BotDelus — {{ t.title }}
+
+{{ greeting }}
+
+{{ t.intro }}
+
+{{ t.cta }}: {{ cta_url }}
+{{ t.expires }}
+
+{{ c.team }}
+{% endautoescape %}

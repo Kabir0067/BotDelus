@@ -1,0 +1,14 @@
+{% autoescape off %}BotDelus — {{ t.title }}
+
+{{ greeting }}
+
+{{ t.intro }}
+{% for step in t.steps %}
+{{ forloop.counter }}. {{ step.0 }} — {{ step.1 }}{% endfor %}
+
+{{ t.cta }}: {{ cta_url }}
+
+{{ t.outro }}
+
+{{ c.team }}
+{% endautoescape %}

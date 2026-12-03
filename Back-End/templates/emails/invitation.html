@@ -1,0 +1,7 @@
+{% extends "emails/base.html" %}
+{% block content %}
+<p style="margin:0 0 12px;font-size:16px;line-height:1.6;font-weight:600;color:#1f2337;">{{ greeting }}</p>
+<p style="margin:0 0 4px;font-size:15px;line-height:1.7;color:#4a4f6a;">{{ t.intro }}</p>
+{% include "emails/_button.html" %}
+<p style="margin:18px 0 0;font-size:13px;color:#8a8fa8;">{{ t.expires }}</p>
+{% endblock %}

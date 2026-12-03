@@ -1,0 +1,36 @@
+# Environments & deploy secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+.deploy.env
+*.deploy.env
+fuull_deploy.local.*
+
+# Python / Django
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+Back-End/db.sqlite3
+Back-End/db.sqlite3-journal
+Back-End/db.sqlite3.backup-*
+Back-End/staticfiles/
+Back-End/media/
+Back-End/backups/
+Back-End/celerybeat-schedule*
+.coverage
+htmlcov/
+
+# Node / Vite Front-End
+Front-End/node_modules/
+Front-End/dist/
+npm-debug.log*
+yarn-error.log*
+
+# IDEs & OS
+.vscode/
+.idea/
+*.log
+.DS_Store
+Thumbs.db

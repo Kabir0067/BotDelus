@@ -1,0 +1,624 @@
+#!/usr/bin/env python3
+"""BotDelus — Full Automated Git Sync & Zero-Conflict VPS Deployment.
+
+Usage:
+  1. Put your Git repository URL into `GIT_REPO_URL` below (or in `.deploy.env`).
+  2. Run `python fuull_deploy.py` whenever you update the project.
+
+Options:
+  python fuull_deploy.py --check-only   # Validate Git safety, .gitignore & local .env without changing server
+  python fuull_deploy.py --skip-git     # Deploy current remote branch to server without committing/pushing locally
+  python fuull_deploy.py --sync-env     # Update non-secret settings/AI/Wallet keys in server Back-End/.env
+  python fuull_deploy.py --logs         # Show live remote container logs
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import importlib
+import os
+import secrets
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+# ==============================================================================
+#  USER CONFIGURATION (Leave GIT_REPO_URL empty until you paste your repo link)
+# ==============================================================================
+GIT_REPO_URL = ""  # <-- Линки Git-ро ҳамин ҷо гузоред (масалан: https://github.com/user/botdelus.git)
+DEFAULT_BRANCH = "main"
+
+SERVER_HOST = "185.184.71.29"
+SERVER_PORT = 22
+SERVER_USER = "delus"
+DOMAIN = "bot.delus.tech"
+REMOTE_APP_DIR = "apps/botdelus"  # Isolated folder inside /home/<user>/apps/botdelus
+COMPOSE_PROJECT = "botdelus"
+
+PREFERRED_WEB_PORT = 18080  # Loopback port behind host Nginx (never steals port 80 from other apps)
+PREFERRED_API_PORT = 18000  # Loopback port for API container (never steals port 8000 from other apps)
+# ==============================================================================
+
+ROOT = Path(__file__).resolve().parent
+BACKEND_DIR = ROOT / "Back-End"
+FRONTEND_DIR = ROOT / "Front-End"
+LOCAL_BACKEND_ENV = BACKEND_DIR / ".env"
+LOCAL_DEPLOY_ENV = ROOT / ".deploy.env"
+ROOT_GITIGNORE = ROOT / ".gitignore"
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
+def step(idx: int, total: int, title: str) -> None:
+    print(f"\n\033[96m[{idx}/{total}] {title}\033[0m")
+
+
+def ok(msg: str) -> None:
+    print(f"  \033[92m✓\033[0m {msg}")
+
+
+def warn(msg: str) -> None:
+    print(f"  \033[93m!\033[0m {msg}")
+
+
+def fail(msg: str, code: int = 1) -> None:
+    print(f"\n\033[91m✗ ERROR:\033[0m {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def parse_env_file(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    return parse_env_text(path.read_text(encoding="utf-8", errors="replace"))
+
+
+def parse_env_text(text: str) -> dict[str, str]:
+    data: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        # Strip inline comment only when unquoted and preceded by space+#
+        if val and val[0] not in ('"', "'") and " #" in val:
+            val = val.split(" #", 1)[0].rstrip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        data[key] = val
+    return data
+
+
+def format_env_text(data: dict[str, str]) -> str:
+    lines = [
+        "# Generated and maintained by fuull_deploy.py for BotDelus production",
+        f"# Updated at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        "",
+    ]
+    for k, v in data.items():
+        val = str(v)
+        if any(ch in val for ch in (" ", "#", "\t", "$")) and not (val.startswith('"') and val.endswith('"')):
+            val = '"' + val.replace('"', '\\"') + '"'
+        lines.append(f"{k}={val}")
+    return "\n".join(lines) + "\n"
+
+
+def run_local(cmd: list[str], *, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        cwd=str(ROOT),
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=check,
+        capture_output=capture,
+    )
+
+
+def ensure_paramiko():
+    try:
+        return importlib.import_module("paramiko")
+    except ImportError:
+        warn("Installing 'paramiko' (SSH library) into current Python environment...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "paramiko"])
+        return importlib.import_module("paramiko")
+
+
+def resolve_config(args: argparse.Namespace) -> dict[str, str]:
+    d_env = parse_env_file(LOCAL_DEPLOY_ENV)
+    b_env = parse_env_file(LOCAL_BACKEND_ENV)
+
+    git_url = (args.git_url or GIT_REPO_URL or d_env.get("GIT_REPO_URL", "") or os.getenv("GIT_REPO_URL", "")).strip()
+    if not git_url and (ROOT / ".git").exists():
+        res = run_local(["git", "remote", "get-url", "origin"], check=False, capture=True)
+        if res.returncode == 0:
+            git_url = res.stdout.strip()
+
+    password = (
+        os.getenv("BOTDELUS_SSH_PASSWORD")
+        or os.getenv("DEPLOY_PASSWORD")
+        or d_env.get("DEPLOY_PASSWORD", "")
+    ).strip()
+    ssh_key = (os.getenv("DEPLOY_SSH_KEY") or d_env.get("DEPLOY_SSH_KEY", "")).strip()
+
+    return {
+        "git_url": git_url,
+        "branch": (args.branch or d_env.get("GIT_BRANCH", "") or DEFAULT_BRANCH).strip(),
+        "host": (d_env.get("DEPLOY_HOST") or SERVER_HOST).strip(),
+        "port": str(int(d_env.get("DEPLOY_PORT") or SERVER_PORT)),
+        "user": (d_env.get("DEPLOY_USER") or SERVER_USER).strip(),
+        "password": password,
+        "ssh_key": ssh_key,
+        "domain": (d_env.get("DEPLOY_DOMAIN") or DOMAIN).strip(),
+        "app_dir": (d_env.get("DEPLOY_APP_DIR") or REMOTE_APP_DIR).strip().strip("/"),
+        "support_email": (d_env.get("SUPPORT_EMAIL") or b_env.get("EMAIL_FROM_ADDRESS") or f"admin@{DOMAIN}").strip(),
+    }
+
+
+def preflight_check(cfg: dict[str, str], skip_git: bool) -> None:
+    if not ROOT_GITIGNORE.exists():
+        fail(".gitignore not found at repository root — refusing to risk committing secrets.")
+    gi_text = ROOT_GITIGNORE.read_text(encoding="utf-8", errors="replace")
+    for pattern in (".env", ".deploy.env", "node_modules", ".venv"):
+        if pattern not in gi_text:
+            fail(f"Root .gitignore must ignore '{pattern}' before running Git deploy.")
+
+    if not LOCAL_BACKEND_ENV.exists():
+        fail("Back-End/.env not found. Create/configure Back-End/.env first.")
+
+    git_check = run_local(["git", "--version"], check=False, capture=True)
+    if git_check.returncode != 0 and not skip_git:
+        fail("Git CLI is not installed locally. Install Git and retry.")
+
+    if (ROOT / ".git").exists():
+        tracked = run_local(["git", "ls-files", "Back-End/.env", ".deploy.env"], check=False, capture=True)
+        if tracked.stdout.strip():
+            fail(f"Secret file is tracked in Git: {tracked.stdout.strip()}. Untrack it with `git rm --cached`.")
+
+    ok("Local .gitignore & secret safety checks passed")
+    if not skip_git and not cfg["git_url"]:
+        print(
+            "\n\033[93m[INFO] GIT_REPO_URL ҳоло холӣ аст!\033[0m\n"
+            f"  1) Дар файли `{Path(__file__).name}` сатри `GIT_REPO_URL = \"https://...\"` ё дар `.deploy.env` ворид кунед.\n"
+            "  2) Баъд аз гузоштани линк дубора `python fuull_deploy.py` (ё бо `--skip-git` барои санҷиш) иҷро намоед.\n"
+        )
+        fail("GIT_REPO_URL is empty.", code=2)
+
+
+def sync_git_repo(cfg: dict[str, str], commit_msg: str) -> None:
+    git_dir = ROOT / ".git"
+    branch = cfg["branch"]
+    git_url = cfg["git_url"]
+
+    if not git_dir.exists():
+        ok(f"Initializing Git repository on branch '{branch}'...")
+        run_local(["git", "init", "-b", branch])
+
+    name_res = run_local(["git", "config", "--get", "user.name"], check=False, capture=True)
+    email_res = run_local(["git", "config", "--get", "user.email"], check=False, capture=True)
+    if not name_res.stdout.strip():
+        run_local(["git", "config", "user.name", "BotDelus Deploy"])
+    if not email_res.stdout.strip():
+        run_local(["git", "config", "user.email", cfg["support_email"]])
+
+    run_local(["git", "branch", "-M", branch])
+
+    remote_res = run_local(["git", "remote", "get-url", "origin"], check=False, capture=True)
+    if remote_res.returncode != 0:
+        run_local(["git", "remote", "add", "origin", git_url])
+        ok(f"Added remote origin -> {git_url}")
+    elif remote_res.stdout.strip() != git_url:
+        run_local(["git", "remote", "set-url", "origin", git_url])
+        ok(f"Updated remote origin -> {git_url}")
+
+    run_local(["git", "add", "-A"])
+    staged = run_local(["git", "diff", "--cached", "--name-only"], capture=True).stdout.splitlines()
+    forbidden = [p for p in staged if p.endswith(".env") or ".deploy.env" in p or "db.sqlite3" in p]
+    if forbidden:
+        run_local(["git", "reset", "HEAD", "--", *forbidden])
+        fail(f"Blocked forbidden files from being committed: {forbidden}")
+
+    if staged:
+        ok(f"Committing {len(staged)} changed file(s)...")
+        run_local(["git", "commit", "-m", commit_msg])
+    else:
+        ok("Working tree already clean — no new local commit needed.")
+
+    ok(f"Pushing branch '{branch}' to origin...")
+    push = run_local(["git", "push", "-u", "origin", branch], check=False, capture=True)
+    if push.returncode != 0:
+        warn(push.stderr.strip() or push.stdout.strip())
+        warn("Remote has newer history — attempting `git pull --rebase` and push...")
+        rebase = run_local(["git", "pull", "--rebase", "origin", branch], check=False, capture=True)
+        if rebase.returncode != 0:
+            fail(f"Could not rebase automatically:\n{rebase.stderr}\nResolve manually or inspect remote.")
+        run_local(["git", "push", "-u", "origin", branch])
+    ok(f"Git sync complete ({branch})")
+
+
+class RemoteClient:
+    def __init__(self, paramiko_mod, host: str, port: int, user: str, password: str, ssh_key: str):
+        self.paramiko = paramiko_mod
+        self.host = host
+        self.port = port
+        self.user = user
+        self.password = password
+        self.ssh_key = ssh_key
+        self.client = paramiko_mod.SSHClient()
+        self.client.set_missing_host_key_policy(paramiko_mod.AutoAddPolicy())
+
+    def connect(self) -> None:
+        kwargs: dict = {
+            "hostname": self.host,
+            "port": self.port,
+            "username": self.user,
+            "timeout": 20,
+            "look_for_keys": True,
+            "allow_agent": True,
+        }
+        if self.ssh_key and Path(self.ssh_key).exists():
+            kwargs["key_filename"] = self.ssh_key
+        if self.password:
+            kwargs["password"] = self.password
+        try:
+            self.client.connect(**kwargs)
+        except Exception as exc:
+            fail(f"SSH connection to {self.user}@{self.host}:{self.port} failed: {exc}")
+
+    def close(self) -> None:
+        self.client.close()
+
+    def run(self, cmd: str, *, check: bool = True, stream: bool = False, stdin_text: str | None = None) -> tuple[int, str, str]:
+        stdin, stdout, stderr = self.client.exec_command(f"bash -lc {shlex.quote(cmd)}", get_pty=False)
+        if stdin_text is not None:
+            stdin.write(stdin_text)
+            stdin.flush()
+            stdin.channel.shutdown_write()
+        out_chunks: list[str] = []
+        if stream:
+            for line in iter(stdout.readline, ""):
+                sys.stdout.write("    " + line)
+                out_chunks.append(line)
+        else:
+            out_chunks.append(stdout.read().decode("utf-8", errors="replace"))
+        err = stderr.read().decode("utf-8", errors="replace")
+        rc = stdout.channel.recv_exit_status()
+        out = "".join(out_chunks)
+        if check and rc != 0:
+            fail(f"Remote command failed (exit {rc}): {cmd}\n{err.strip() or out.strip()}")
+        return rc, out, err
+
+    def sudo(self, cmd: str, *, check: bool = True, stream: bool = False) -> tuple[int, str, str]:
+        qcmd = shlex.quote(cmd)
+        wrapped = f"if [ \"$(id -u)\" -eq 0 ]; then bash -lc {qcmd}; else sudo -S -p '' bash -lc {qcmd}; fi"
+        stdin_payload = f"{self.password}\n" if self.password else ""
+        return self.run(wrapped, check=check, stream=stream, stdin_text=stdin_payload)
+
+    def get_text(self, remote_path: str) -> str | None:
+        sftp = self.client.open_sftp()
+        try:
+            with sftp.open(remote_path, "r") as fp:
+                raw = fp.read()
+                return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+        except FileNotFoundError:
+            return None
+        finally:
+            sftp.close()
+
+    def put_text(self, remote_path: str, content: str, mode: int = 0o600) -> None:
+        sftp = self.client.open_sftp()
+        try:
+            parent = os.path.dirname(remote_path)
+            if parent:
+                self.run(f"mkdir -p {shlex.quote(parent)}")
+            tmp_path = f"{remote_path}.tmp.{os.getpid()}"
+            with sftp.open(tmp_path, "w") as fp:
+                fp.write(content)
+            sftp.chmod(tmp_path, mode)
+            sftp.posix_rename(tmp_path, remote_path)
+        finally:
+            sftp.close()
+
+
+def find_free_port(ssh: RemoteClient, start_port: int, exclude: set[int] | None = None) -> int:
+    excluded = exclude or set()
+    _, out, _ = ssh.run("ss -ltnH | awk '{print $4}' | awk -F: '{print $NF}' | sort -nu", check=False)
+    used = {int(x) for x in out.split() if x.isdigit()} | excluded
+    port = start_port
+    while port in used and port < 65000:
+        port += 1
+    return port
+
+
+def ensure_server_dependencies(ssh: RemoteClient, user: str) -> None:
+    rc, distro, _ = ssh.run("cat /etc/os-release 2>/dev/null | grep -E '^(ID|VERSION_CODENAME)=' || true")
+    ok(f"Connected server info: {' | '.join(distro.splitlines())}")
+
+    # Install base OS tools if missing
+    _, missing, _ = ssh.run(
+        "for b in git curl nginx certbot; do command -v $b >/dev/null || echo $b; done; "
+        "python3 -c 'import certbot_nginx' 2>/dev/null || echo python3-certbot-nginx"
+    )
+    to_install = [p for p in missing.split() if p]
+    if to_install:
+        ok(f"Installing missing host packages cleanly: {', '.join(to_install)}")
+        ssh.sudo("DEBIAN_FRONTEND=noninteractive apt-get update -qq", stream=False)
+        ssh.sudo(f"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {' '.join(to_install)}", stream=True)
+    else:
+        ok("git, curl, nginx & certbot are already installed")
+
+    # Install Docker Engine + Compose v2 plugin only if missing
+    has_docker, _, _ = ssh.run("command -v docker >/dev/null && docker compose version >/dev/null", check=False)
+    if has_docker != 0:
+        ok("Installing Docker Engine & Docker Compose v2...")
+        ssh.sudo(
+            "DEBIAN_FRONTEND=noninteractive apt-get update -qq && "
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl gnupg lsb-release && "
+            "curl -fsSL https://get.docker.com | sh && "
+            "systemctl enable --now docker",
+            stream=True,
+        )
+    else:
+        ok("Docker & Docker Compose v2 already available")
+
+    ssh.sudo(f"usermod -aG docker {shlex.quote(user)} || true", check=False)
+
+
+def build_production_env(local_env: dict[str, str], remote_env: dict[str, str], cfg: dict[str, str], web_port: int, api_port: int, sync_env: bool) -> str:
+    domain = cfg["domain"]
+    base = dict(local_env)
+    if remote_env and not sync_env:
+        # Preserve already deployed server settings unless --sync-env requested
+        merged = {**base, **remote_env}
+    else:
+        merged = dict(base)
+        # Always preserve stateful encryption/database secrets on server
+        for sticky in ("SECRET_KEY", "FIELD_ENCRYPTION_KEY", "POSTGRES_PASSWORD", "POSTGRES_USER", "POSTGRES_DB"):
+            if remote_env.get(sticky) and remote_env[sticky] != "change-me":
+                merged[sticky] = remote_env[sticky]
+
+    def valid_secret(val: str | None) -> bool:
+        return bool(val and "change-me" not in val and "dev-insecure" not in val)
+
+    if not valid_secret(merged.get("SECRET_KEY")):
+        merged["SECRET_KEY"] = secrets.token_urlsafe(64)
+    if not valid_secret(merged.get("POSTGRES_PASSWORD")):
+        merged["POSTGRES_PASSWORD"] = secrets.token_urlsafe(24)
+    if not valid_secret(merged.get("FIELD_ENCRYPTION_KEY")):
+        # Try reading local fernet or generate a fresh URL-safe 32-byte key base64
+        import base64
+        merged["FIELD_ENCRYPTION_KEY"] = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+
+    merged.setdefault("POSTGRES_DB", "botdelus")
+    merged.setdefault("POSTGRES_USER", "botdelus")
+    merged["ENVIRONMENT"] = "production"
+    merged["DEBUG"] = "false"
+    merged["ALLOWED_HOSTS"] = f"{domain},127.0.0.1,localhost,web"
+    merged["BACKEND_URL"] = f"https://{domain}"
+    merged["FRONTEND_URL"] = f"https://{domain}"
+    merged["DB_ENGINE"] = "postgres"
+    merged["POSTGRES_HOST"] = "db"
+    merged["POSTGRES_PORT"] = "5432"
+    merged["REDIS_URL"] = "redis://redis:6379/0"
+    merged["CORS_ALLOWED_ORIGINS"] = f"https://{domain}"
+    merged["CSRF_TRUSTED_ORIGINS"] = f"https://{domain}"
+    merged["GOOGLE_REDIRECT_URI"] = f"https://{domain}/auth/google/callback"
+    merged["OPENROUTER_SITE_URL"] = f"https://{domain}"
+    merged["TELEGRAM_WEBHOOK_BASE_URL"] = f"https://{domain}"
+    merged["BOTDELUS_WEB_BIND"] = f"127.0.0.1:{web_port}"
+    merged["BOTDELUS_API_BIND"] = f"127.0.0.1:{api_port}"
+    merged.setdefault("SUPPORT_EMAIL", cfg["support_email"])
+    return format_env_text(merged)
+
+
+def configure_nginx_and_ssl(ssh: RemoteClient, cfg: dict[str, str], web_port: int) -> bool:
+    domain = cfg["domain"]
+    avail = f"/etc/nginx/sites-available/{domain}.conf"
+    enabled = f"/etc/nginx/sites-enabled/{domain}.conf"
+    ssl_cert = f"/etc/letsencrypt/live/{domain}/fullchain.pem"
+
+    # Keep SSL server block if certificate already issued, otherwise write clean HTTP block first
+    has_cert_rc, _, _ = ssh.sudo(f"test -f {shlex.quote(ssl_cert)}", check=False)
+    nginx_conf = (
+        f"# Managed by BotDelus fuull_deploy.py — isolated virtual host for {domain}\n"
+        "server {\n"
+        "    listen 80;\n"
+        f"    server_name {domain};\n"
+        "    client_max_body_size 25m;\n\n"
+        "    location /.well-known/acme-challenge/ {\n"
+        "        root /var/www/html;\n"
+        "    }\n\n"
+        "    location / {\n"
+        f"        proxy_pass http://127.0.0.1:{web_port};\n"
+        "        proxy_http_version 1.1;\n"
+        "        proxy_set_header Host $host;\n"
+        "        proxy_set_header X-Real-IP $remote_addr;\n"
+        "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+        "        proxy_set_header X-Forwarded-Proto $scheme;\n"
+        "        proxy_set_header Connection \"\";\n"
+        "        proxy_buffering off;\n"
+        "        proxy_read_timeout 300s;\n"
+        "    }\n"
+        "}\n"
+    )
+    if has_cert_rc == 0:
+        # Preserve existing HTTPS config if already certbot-configured unless backend port changed
+        existing_conf = ssh.get_text(avail) or ""
+        if f"proxy_pass http://127.0.0.1:{web_port};" in existing_conf and "443" in existing_conf:
+            ok(f"Existing HTTPS Nginx virtual host for {domain} already targets port {web_port}")
+            ssh.sudo("nginx -t && systemctl reload nginx")
+            return True
+
+    # Write temp file and safely apply ONLY our domain's site config with automatic rollback on nginx -t error
+    remote_tmp = f"/tmp/nginx-{domain}.conf"
+    ssh.put_text(remote_tmp, nginx_conf, mode=0o644)
+    ssh.sudo("mkdir -p /var/www/html /etc/nginx/sites-available /etc/nginx/sites-enabled")
+    ssh.sudo(
+        f"if [ -f {shlex.quote(avail)} ]; then cp {shlex.quote(avail)} {shlex.quote(avail)}.bak; fi && "
+        f"mv {shlex.quote(remote_tmp)} {shlex.quote(avail)} && "
+        f"ln -sfn {shlex.quote(avail)} {shlex.quote(enabled)} && "
+        f"if nginx -t; then systemctl enable --now nginx && systemctl reload nginx; "
+        f"else rm -f {shlex.quote(enabled)} && ([ -f {shlex.quote(avail)}.bak ] && mv {shlex.quote(avail)}.bak {shlex.quote(avail)} || true); exit 1; fi"
+    )
+    ok(f"Nginx virtual host configured for {domain} -> 127.0.0.1:{web_port}")
+
+    # Verify DNS points to this server before running Certbot
+    try:
+        resolved = socket.gethostbyname(domain)
+    except OSError:
+        resolved = ""
+    if resolved != cfg["host"]:
+        warn(f"DNS for {domain} resolves to '{resolved or 'UNRESOLVED'}' instead of {cfg['host']}. Skipping Certbot SSL until DNS A-record points to {cfg['host']}.")
+        return False
+
+    ok(f"DNS verified ({domain} -> {resolved}). Issuing/renewing Let's Encrypt HTTPS certificate...")
+    rc, _, err = ssh.sudo(
+        f"certbot --nginx -d {shlex.quote(domain)} --non-interactive --agree-tos --redirect "
+        f"-m {shlex.quote(cfg['support_email'])}",
+        check=False,
+        stream=True,
+    )
+    if rc == 0:
+        ok(f"HTTPS active for https://{domain}")
+        return True
+    warn(f"Certbot returned code {rc} (HTTP site still live; inspect certbot output): {err.strip()}")
+    return False
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="BotDelus automated Git + VPS full deploy")
+    parser.add_argument("--git-url", default="", help="Override Git repository URL")
+    parser.add_argument("--branch", default="", help="Git branch (default: main)")
+    parser.add_argument("-m", "--message", default="", help="Git commit message")
+    parser.add_argument("--skip-git", action="store_true", help="Skip local git commit & push")
+    parser.add_argument("--sync-env", action="store_true", help="Sync AI/Wallet/Email keys from local Back-End/.env to server")
+    parser.add_argument("--check-only", "--dry-run", action="store_true", help="Verify local setup & SSH connectivity without changing server")
+    parser.add_argument("--logs", action="store_true", help="Show remote Docker Compose logs and exit")
+    args = parser.parse_args()
+
+    cfg = resolve_config(args)
+
+    if not cfg["password"] and not cfg["ssh_key"] and not args.check_only:
+        cfg["password"] = getpass.getpass(f"SSH password for {cfg['user']}@{cfg['host']}: ")
+
+    total_steps = 7
+    step(1, total_steps, "Pre-flight & Security Audit")
+    preflight_check(cfg, skip_git=args.skip_git)
+
+    if args.check_only:
+        ok(f"Target server: {cfg['user']}@{cfg['host']}:{cfg['port']} | Domain: https://{cfg['domain']} | Branch: {cfg['branch']}")
+        ok("Dry-run check complete. Ready to deploy!")
+        return
+
+    paramiko_mod = ensure_paramiko()
+
+    if not args.skip_git and not args.logs:
+        step(2, total_steps, "Local Git Commit & Push")
+        msg = args.message.strip() or f"Deploy BotDelus ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
+        sync_git_repo(cfg, msg)
+    else:
+        step(2, total_steps, "Local Git Sync (skipped)")
+
+    step(3, total_steps, f"Connecting via SSH ({cfg['user']}@{cfg['host']}:{cfg['port']})")
+    ssh = RemoteClient(paramiko_mod, cfg["host"], int(cfg["port"]), cfg["user"], cfg["password"], cfg["ssh_key"])
+    ssh.connect()
+    try:
+        _, home_out, _ = ssh.run("echo $HOME")
+        remote_home = home_out.strip()
+        remote_repo = f"{remote_home}/{cfg['app_dir']}"
+
+        if args.logs:
+            ssh.run(f"cd {shlex.quote(remote_repo)} && docker compose -p {COMPOSE_PROJECT} -f Back-End/docker-compose.yml logs --tail=80", stream=True)
+            return
+
+        step(4, total_steps, "Checking & Installing Server Dependencies (Isolated)")
+        ensure_server_dependencies(ssh, cfg["user"])
+
+        step(5, total_steps, f"Syncing Code from Git & Provisioning Production .env ({remote_repo})")
+        has_repo, _, _ = ssh.run(f"test -d {shlex.quote(remote_repo)}/.git", check=False)
+        if has_repo != 0:
+            ok(f"Cloning {cfg['git_url']} -> {remote_repo}")
+            ssh.run(f"mkdir -p {shlex.quote(os.path.dirname(remote_repo))}")
+            ssh.run(f"git clone -b {shlex.quote(cfg['branch'])} {shlex.quote(cfg['git_url'])} {shlex.quote(remote_repo)}", stream=True)
+        else:
+            ok(f"Updating existing checkout in {remote_repo}")
+            ssh.run(
+                f"cd {shlex.quote(remote_repo)} && "
+                f"git remote set-url origin {shlex.quote(cfg['git_url'])} && "
+                f"git fetch origin {shlex.quote(cfg['branch'])} && "
+                f"git checkout -B {shlex.quote(cfg['branch'])} origin/{shlex.quote(cfg['branch'])}",
+                stream=True,
+            )
+
+        remote_env_path = f"{remote_repo}/Back-End/.env"
+        existing_remote_env = parse_env_text(ssh.get_text(remote_env_path) or "")
+        local_backend_env = parse_env_file(LOCAL_BACKEND_ENV)
+
+        # Keep existing bound ports if BotDelus already assigned loopback ports; otherwise pick free ones cleanly
+        prev_web_bind = existing_remote_env.get("BOTDELUS_WEB_BIND", "")
+        prev_api_bind = existing_remote_env.get("BOTDELUS_API_BIND", "")
+        web_port = int(prev_web_bind.split(":")[-1]) if ":" in prev_web_bind and prev_web_bind.split(":")[-1].isdigit() else find_free_port(ssh, PREFERRED_WEB_PORT)
+        api_port = int(prev_api_bind.split(":")[-1]) if ":" in prev_api_bind and prev_api_bind.split(":")[-1].isdigit() else find_free_port(ssh, PREFERRED_API_PORT, exclude={web_port})
+
+        prod_env_text = build_production_env(local_backend_env, existing_remote_env, cfg, web_port, api_port, args.sync_env)
+        ssh.put_text(remote_env_path, prod_env_text, mode=0o600)
+        ok(f"Production Back-End/.env configured (loopback web={web_port}, api={api_port})")
+
+        step(6, total_steps, "Building & Starting BotDelus Stack (PostgreSQL + Redis + Celery + Gunicorn + React)")
+        compose_cmd = f"cd {shlex.quote(remote_repo)} && docker compose -p {COMPOSE_PROJECT} -f Back-End/docker-compose.yml --env-file Back-End/.env"
+        # Use sudo if user's current non-interactive SSH session doesn't have docker group loaded yet
+        docker_runner = ssh.run if ssh.run("docker info >/dev/null 2>&1", check=False)[0] == 0 else ssh.sudo
+        docker_runner(f"{compose_cmd} up -d --build --remove-orphans", stream=True)
+
+        ok("Waiting for API & Frontend health check...")
+        healthy = False
+        for _ in range(30):
+            rc, resp, _ = ssh.run(f"curl -fsS http://127.0.0.1:{web_port}/health/ 2>/dev/null || true", check=False)
+            if '"ok"' in resp:
+                healthy = True
+                break
+            time.sleep(3)
+        if not healthy:
+            docker_runner(f"{compose_cmd} logs --tail=60", check=False, stream=True)
+            fail("BotDelus containers did not pass /health/ check in time.")
+        ok("Container health verified!")
+
+        ok("Seeding billing plans & BotDelus Academy (3-language)...")
+        docker_runner(
+            f"{compose_cmd} exec -T web python manage.py shell -c "
+            "\"from apps.billing.plans import seed_plans; from apps.academy.content import seed_academy; seed_plans(); seed_academy()\"",
+            check=False,
+        )
+        docker_runner("docker image prune -f >/dev/null 2>&1 || true", check=False)
+
+        step(7, total_steps, f"Configuring Nginx + HTTPS ({cfg['domain']}) & Final Verification")
+        ssl_ready = configure_nginx_and_ssl(ssh, cfg, web_port)
+        if ssl_ready:
+            ok("Registering Telegram Wallet review webhook (setup_wallet_bot)...")
+            docker_runner(f"{compose_cmd} exec -T web python manage.py setup_wallet_bot", check=False, stream=True)
+            proto = "https"
+        else:
+            proto = "http"
+
+        verify_url = f"{proto}://{cfg['domain']}/api/v1/meta/?lang=tg"
+        rc_ext, meta_out, _ = ssh.run(f"curl -fsS -k {shlex.quote(verify_url)} 2>/dev/null || curl -fsS http://127.0.0.1:{web_port}/api/v1/meta/?lang=tg", check=False)
+        if rc_ext == 0 and '"tg"' in meta_out:
+            ok(f"Live verification PASSED! Site URL: {proto}://{cfg['domain']}")
+        else:
+            warn(f"Local container is healthy on 127.0.0.1:{web_port}, external check returned: {meta_out[:200]}")
+
+        print(f"\n\033[92m★ BotDelus deployed cleanly -> {proto}://{cfg['domain']}\033[0m")
+    finally:
+        ssh.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,113 @@
+name: botdelus
+
+x-app: &app
+  build: .
+  restart: unless-stopped
+  volumes:
+    - ./.env:/app/.env:ro
+    - media:/app/media
+  environment:
+    ENVIRONMENT: production
+    DEBUG: "false"
+    DB_ENGINE: postgres
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-botdelus}
+      POSTGRES_USER: ${POSTGRES_USER:-botdelus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-botdelus} -d ${POSTGRES_DB:-botdelus}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    <<: *app
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             (python manage.py sync_ai_models || true) &&
+             gunicorn config.wsgi:application --bind 0.0.0.0:8000 --worker-class gthread --workers 3
+             --threads 8 --timeout 180 --access-logfile - --forwarded-allow-ips '*'"
+    ports:
+      - "${BOTDELUS_API_BIND:-8000}:8000"
+
+  worker:
+    <<: *app
+    command: celery -A config worker -l INFO --concurrency 4 -Q celery
+    healthcheck:
+      disable: true
+
+  beat:
+    <<: *app
+    command: celery -A config beat -l INFO --schedule /tmp/celerybeat-schedule
+    healthcheck:
+      disable: true
+
+  # Daily PostgreSQL backup into ./backups, one file per weekday (botdelus-Mon … botdelus-Sun): the last 7 days are
+  # always kept and older ones are overwritten automatically. Restore a day:
+  #   gunzip -c backups/botdelus-Mon.sql.gz | docker compose exec -T db psql -U botdelus botdelus
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-botdelus}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-botdelus}
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          day=$$(date +%a)
+          if pg_dump --no-owner --no-privileges | gzip > /backups/botdelus-partial.sql.gz; then
+            mv /backups/botdelus-partial.sql.gz /backups/botdelus-$$day.sql.gz && echo "backup ok: botdelus-$$day.sql.gz"
+          else
+            echo "backup FAILED"
+          fi
+          sleep 86400
+        done
+
+  # The web app: React build served by nginx; /api, /widget, /static and /webhooks are proxied to the API
+  frontend:
+    build: ../Front-End
+    restart: unless-stopped
+    ports:
+      - "${BOTDELUS_WEB_BIND:-80}:80"
+    depends_on:
+      - web
+
+volumes:
+  pgdata:
+  redisdata:
+  media:
