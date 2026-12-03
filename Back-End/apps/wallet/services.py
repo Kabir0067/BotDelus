@@ -158,7 +158,13 @@ def process_topup(topup_id: str) -> TopUpRequest:
     topup.transaction_ref = (verdict.get("read") or {}).get("transaction_id") or ""
     topup.save(update_fields=["ai_result", "transaction_ref", "updated_at"])
     if verdict.get("decision") == "approve":
-        return approve_topup(topup, decided_by="ai")
+        topup = approve_topup(topup, decided_by="ai")
+        if telegram_review.configured():
+            try:
+                telegram_review.send_auto_approved(topup)
+            except Exception:  # the money is already credited — the group post is informational
+                logger.exception("Could not post auto-approved top-up %s to Telegram", topup.pk)
+        return topup
     topup.status = TopUpRequest.Status.REVIEW
     topup.save(update_fields=["status", "updated_at"])
     if telegram_review.configured():

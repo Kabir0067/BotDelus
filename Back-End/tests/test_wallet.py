@@ -82,10 +82,17 @@ class WalletTests(BaseAPITest):
     @override_settings(**AI)
     def test_ai_approves_a_correct_receipt_and_emails_the_customer(self):
         self.mock_ai(lambda call: chat_response(receipt_json()))
-        response = self.upload()
+        fake = FakeTelegram()
+        with mock.patch("apps.wallet.telegram_review.api", fake):
+            response = self.upload()
         self.assertEqual(response.status_code, 201, response.content)
         topup = TopUpRequest.objects.get()
         self.assertEqual((topup.status, topup.decided_by), ("approved", "ai"))
+        method, payload = fake.calls[0]  # managers see the receipt and the confirmation too
+        self.assertEqual(method, "sendPhoto")
+        self.assertIn("Подтверждено автоматически", payload["caption"])
+        self.assertNotIn("reply_markup", payload)
+        self.assertNotIn("Почему вручную", payload["caption"])
         self.assertEqual(get_wallet(self.user).balance, Decimal("150.00"))
         self.assertTrue(any("150.00 TJS" in m.subject for m in mail.outbox))
         self.assertEqual(self.upload().status_code, 409)  # the same file cannot be used twice
@@ -206,3 +213,33 @@ class WalletTests(BaseAPITest):
                                     {"action": "reject", "reason": "Unclear screenshot"})
         self.assertEqual(rejected.status_code, 200)
         self.assertEqual((rejected.data["status"], rejected.data["reject_reason"]), ("rejected", "Unclear screenshot"))
+
+
+class InvoiceReceiptTelegramTests(BaseAPITest):
+    @override_settings(**AI)
+    def test_plan_receipt_goes_to_telegram_and_managers_confirm(self):
+        from apps.workspaces.services import ensure_personal_workspace
+
+        owner = self.make_user()
+        ensure_personal_workspace(owner)
+        self.login_as(owner)
+        invoice = self.client.post("/api/v1/billing/checkout/", {"plan": "business", "months": 1, "provider": "manual"}).data
+        fake = FakeTelegram()
+        with mock.patch("apps.wallet.telegram_review.api", fake):
+            with self.captureOnCommitCallbacks(execute=True):
+                uploaded = self.client.post(f"/api/v1/billing/invoices/{invoice['id']}/receipt/",
+                                            {"receipt": SimpleUploadedFile("check.png", PNG, content_type="image/png")},
+                                            format="multipart")
+            self.assertEqual(uploaded.data["status"], "under_review", uploaded.content)
+            method, payload = fake.calls[0]
+            self.assertEqual(method, "sendPhoto")
+            self.assertIn(invoice["number"], payload["caption"])
+            self.assertIn(f"wi:a:{invoice['id']}", json.dumps(payload["reply_markup"]))
+            press = {"callback_query": {"id": "c1", "data": f"wi:a:{invoice['id']}", "from": {"id": 7, "username": "boss"},
+                                        "message": {"chat": {"id": -1001}, "message_id": 501}}}
+            telegram_review.handle_update(press)
+            telegram_review.handle_update(press)  # a second press changes nothing
+        self.assertEqual(self.client.get(f"/api/v1/billing/invoices/{invoice['id']}/").data["status"], "paid")
+        edits = [d for m, d in fake.calls if m == "editMessageCaption"]
+        self.assertEqual(len(edits), 1)
+        self.assertIn("Подтверждено", edits[0]["caption"])

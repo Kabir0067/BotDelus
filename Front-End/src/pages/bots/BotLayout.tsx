@@ -6,7 +6,7 @@ import {
 import { Suspense, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { Modal, PageLoader, Skeleton, Spinner, StatusDot } from "@/components/ui";
+import { Modal, PageLoader, Skeleton, Spinner, StatusDot, useDismiss } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { notifyError, useBot } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -42,11 +42,12 @@ function BotTabs() {
   const t = useT();
   const location = useLocation();
   const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, () => setOpen(false));
   const primary = TABS.slice(0, PRIMARY_TABS);
   const extra = TABS.slice(PRIMARY_TABS);
   const activeExtra = extra.find((tab) => location.pathname.split("/")[3] === tab.to);
   return (
-    <div className="glass relative mb-6 flex items-center gap-1 rounded-2xl p-1.5">
+    <div className="glass relative z-30 mb-6 flex items-center gap-1 rounded-2xl p-1.5">
       <div className="scrollbar-none flex min-w-0 flex-1 gap-1 overflow-x-auto">
         {primary.map(({ to, icon: Icon, label, end }) => (
           <NavLink key={label} to={to} end={end} className={({ isActive }) => cn("tab flex shrink-0 items-center gap-2", isActive && "active")}>
@@ -54,14 +55,13 @@ function BotTabs() {
           </NavLink>
         ))}
       </div>
-      <div className="relative shrink-0">
+      <div ref={ref} className="relative shrink-0">
         <button type="button" onClick={() => setOpen((v) => !v)} className={cn("tab flex items-center gap-2", activeExtra && "active")}>
           {activeExtra ? <><activeExtra.icon className="h-4 w-4" />{t(activeExtra.label)}</> : <><MoreHorizontal className="h-4 w-4" />{t("bot.more")}</>}
           <ChevronDown className={cn("h-3.5 w-3.5 transition", open && "rotate-180")} />
         </button>
         {open && (
           <>
-            <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
             <div className="glass-strong absolute right-0 z-40 mt-2 w-56 p-1.5">
               {extra.map(({ to, icon: Icon, label }) => (
                 <NavLink key={label} to={to} onClick={() => setOpen(false)}
